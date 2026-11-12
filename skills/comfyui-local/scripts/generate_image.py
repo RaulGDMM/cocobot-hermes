@@ -367,6 +367,64 @@ FLUX3_CLIP = "qwen3vl_4b_bf16.safetensors"
 FLUX3_UPSAMPLE_CLIP = "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors"
 FLUX3_UPSAMPLE_FILE = Path(__file__).resolve().parent / "flux3_upsampler_system.txt"
 
+# MiniMax H3-Image (33.1B omni-derived image model distilled to 6 steps at
+# CFG 1). One checkpoint does t2i and reference-based editing (<Picture N>,
+# up to 16 refs). Native output to ~16 MP in a single pass. Core nodes in
+# ComfyUI >= 0.45.0 (comfy_extras/nodes_minimax_h3.py). The Qwen3-VL-32B
+# text encoder is SHARED with MiniMax H3 video (nvfp4 AWQ variant installed).
+H3IMG_DIT = "minimax_h3_image_pruned_int8_convrot.safetensors"
+H3IMG_CLIP = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+H3IMG_VAE = "minimax_h3_image_vae_fp16.safetensors"
+
+
+def build_h3img_workflow(
+    *,
+    prompt: str,
+    filename_prefix: str,
+    width: int,
+    height: int,
+    seed: int,
+    ref_images: list[str] | None = None,
+    steps: int = 6,
+) -> dict[str, object]:
+    """MiniMax H3-Image t2i + edit (ref_images -> <Picture N>). Sampling is
+    pinned by the checkpoint: 6 steps, cfg 1.0, euler/simple — no CFG pass and
+    no negative prompt (write avoid-lists into the positive prompt).
+
+    PITFALL (cost a full failed batch 2026-11-12): MiniMaxH3ImageConditioning
+    outputs CONDITIONING on slot 0 and LATENT on slot 1 — feed KSampler
+    latent_image from slot 1. Refs are dotted autogrow keys images.image_N.
+    width/height 0 follows image_1 (edit); t2i always passes explicit size.
+    """
+    refs = ref_images or []
+    width = max(((width + 31) // 32) * 32, 32) if width else 0
+    height = max(((height + 31) // 32) * 32, 32) if height else 0
+    cond: dict[str, object] = {
+        "clip": ["802", 0],
+        "vae": ["803", 0],
+        "prompt": prompt,
+        "width": width,
+        "height": height,
+    }
+    wf: dict[str, object] = {
+        "801": {"class_type": "UNETLoader", "inputs": {"unet_name": H3IMG_DIT, "weight_dtype": "default"}},
+        "802": {"class_type": "CLIPLoader", "inputs": {"clip_name": H3IMG_CLIP, "type": "minimax", "device": "default"}},
+        "803": {"class_type": "VAELoader", "inputs": {"vae_name": H3IMG_VAE}},
+    }
+    for pos, ref in enumerate(refs, start=1):
+        node = str(900 + pos)
+        wf[node] = {"class_type": "LoadImage", "inputs": {"image": ref}}
+        cond[f"images.image_{pos}"] = [node, 0]
+    wf["805"] = {"class_type": "MiniMaxH3ImageConditioning", "inputs": cond}
+    wf["806"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["805", 0]}}
+    wf["807"] = {"class_type": "KSampler", "inputs": {
+        "model": ["801", 0], "positive": ["805", 0], "negative": ["806", 0],
+        "latent_image": ["805", 1], "seed": seed, "steps": steps, "cfg": 1.0,
+        "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}}
+    wf["808"] = {"class_type": "VAEDecode", "inputs": {"samples": ["807", 0], "vae": ["803", 0]}}
+    wf["10"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": filename_prefix, "images": ["808", 0]}}
+    return wf
+
 
 def build_workflow(
     upsample_system: str = "",
@@ -394,8 +452,16 @@ def build_workflow(
             seed=seed,
             preset=preset,
         )
+    if model == "h3-image":
+        return build_h3img_workflow(
+            prompt=prompt,
+            filename_prefix=filename_prefix,
+            width=width,
+            height=height,
+            seed=seed,
+            steps=steps if steps else 6,
+        )
     if model == "qwen-image-2.1":
-        # Qwen-Image 2.1 (7B unified t2i + edit, 2K native, RGBA).
         # Mirrors the official Comfy-Org template image_qwen_image_2_1_t2i.json
         # subgraph: UNETLoader + CLIPLoader(type qwen_image, Qwen3VL-8B) +
         # VAELoader + TextEncodeQwenImage21 (no refs in t2i mode) + KSampler
@@ -1290,6 +1356,19 @@ def generate_one(
                 guidance=guidance,
                 model=model,
             )
+        elif model == "h3-image":
+            refs = [input_image]
+            if input_image2:
+                refs.append(input_image2)
+            workflow = build_h3img_workflow(
+                prompt=prompt,
+                filename_prefix=f"openclaw-local-{output_path.stem}-{seed}",
+                width=0,
+                height=0,
+                seed=seed,
+                ref_images=refs,
+                steps=steps if steps else 6,
+            )
         elif model == "qwen-image-2.1":
             refs = [input_image]
             if input_image2:
@@ -1409,7 +1488,7 @@ def main() -> int:
     parser.add_argument("--llama-url", default=None, help="Local LLM base URL for the ideogram4 magic prompt (default: env OPENCLAW_LLAMA_URL or http://172.23.176.1:30000)")
     parser.add_argument("--upsample", action="store_true", help="flux3-klein[-base] t2i only: run the official BFL prompt upsampler (Qwen3.5-9B, TextGenerate) before encoding the prompt")
     parser.add_argument("--prompt-enhance", action="store_true", help="qwen-image-2.1 only: expand the prompt into a detailed 5-slot layout brief via the local LLM before generation (opt-in; skip it when your prompt already has full structure)")
-    parser.add_argument("--model", choices=["flux1-dev", "flux2-klein-9b", "z-image-turbo", "ideogram4", "qwen-image-2.1", "moss-image", "flux3-klein", "flux3-klein-base"], default="qwen-image-2.1", help="Model to use (default: qwen-image-2.1 — best overall t2i + multi-ref editing + RGBA; use 'ideogram4' when exact text matters and it isn't safety-blocked, 'flux2-klein-9b' for musical-instrument/anatomy detail, 'z-image-turbo' for speed)")
+    parser.add_argument("--model", choices=["flux1-dev", "flux2-klein-9b", "z-image-turbo", "ideogram4", "qwen-image-2.1", "moss-image", "flux3-klein", "flux3-klein-base", "h3-image"], default="h3-image", help="Model to use (default: h3-image — MiniMax H3-Image, 6-step t2i + multi-ref editing, native up to 16 MP; use 'qwen-image-2.1' for RGBA/transparent cutouts and product-brief edits, 'ideogram4' when exact layout text matters, 'flux2-klein-9b' for fine anatomy, 'z-image-turbo' for raw speed)")
     parser.add_argument("--preset", choices=sorted(IDEOGRAM4_PRESETS), default="default", help="Ideogram 4 sampling preset: quality (48 steps), default (20), turbo (12)")
     parser.add_argument("--dit", default=None, help="qwen-image-2.1 only: override the diffusion-model filename in ComfyUI models/diffusion_models (e.g. NoctQ_V4_int8_convrot.safetensors for the uncensored merge)")
     parser.add_argument("--qwen-cfg", type=float, default=1.0, help="qwen-image-2.1 edit mode: KSampler cfg (default 1.0 = official template; NoctQ uncensored recommends 3.0 with a negative prompt)")
@@ -1428,6 +1507,8 @@ def main() -> int:
         os.environ.get("OPENCLAW_COMFYUI_LOCAL_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS))
     )
     guidance = args.guidance if args.guidance is not None else (DEFAULT_GUIDANCE_EDIT if edit_mode else DEFAULT_GUIDANCE_GENERATE)
+    if args.guidance is None and args.model == "h3-image":
+        guidance = 1.0  # checkpoint is CFG-distilled: sampling is pinned (6 steps, cfg 1)
     if args.guidance is None and args.model == "moss-image" and not edit_mode:
         guidance = 2.5
     if args.guidance is None and args.model == "flux3-klein" and not edit_mode:
@@ -1518,6 +1599,8 @@ def main() -> int:
     if steps is None:
         if args.model == "ideogram4":
             steps = IDEOGRAM4_PRESETS[args.preset][0]
+        elif args.model == "h3-image":
+            steps = 6
         elif args.model == "moss-image":
             steps = 30
         elif args.model == "flux3-klein":
@@ -1537,7 +1620,7 @@ def main() -> int:
     preset_note = f" | Preset: {args.preset}" if args.model == "ideogram4" else ""
     if edit_mode:
         extra = f" + image2={args.image2}" if args.image2 else ""
-        engine = "Qwen-Image 2.1 multi-ref" if args.model == "qwen-image-2.1" else "Kontext/ReferenceLatent"
+        engine = {"qwen-image-2.1": "Qwen-Image 2.1 multi-ref", "h3-image": "MiniMax H3-Image multi-ref (<Picture N>)"}.get(args.model, "Kontext/ReferenceLatent")
         print(f"Editing {count} image(s) via {engine}: {args.image}{extra}")
     else:
         print(f"Generating {count} image(s) locally via broker: {broker_url}")
