@@ -14,6 +14,10 @@ comfyui-process.log
 # Variables de entorno
 .env
 
+# Claves API locales (llm-stack / start-cocobot) — NUNCA subir
+api-key.txt
+*.api-key
+
 # Python
 __pycache__/
 *.py[cod]
