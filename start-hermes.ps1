@@ -352,8 +352,16 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
     $ctxSize       = "262144"
 } elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
     if ($activeStrataProfile -in @("basalt","basalt-uncensored")) {
-        $modelLabel    = if ($activeStrataProfile -eq "basalt-uncensored") { "Qwen4-35B-A3B NVFP4 HERETIC uncensored + DFlash2 (Basalt :8097)" } else { "Qwen4-35B-A3B NVFP4 + DFlash2 (Basalt :8097)" }
-        $modelSize     = "18.9 GiB CUDA + DFlash2 + PLE NVMe, KV int8, vision GPU, ctx 512K"
+        # 2026-12-08 (Cocobot): el banner lee el drafter real de basalt_config.json (engine.drafter); sin key = default del motor (dflash2)
+        $basaltCfgFile = Join-Path $openclawRoot "basalt\basalt_config.json"
+        $basaltDrafter = "dflash2"
+        try {
+            $basaltCfg = Get-Content $basaltCfgFile -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($basaltCfg.engine.drafter) { $basaltDrafter = [string]$basaltCfg.engine.drafter }
+        } catch { }
+        $basaltDrafterNice = switch ($basaltDrafter.ToLowerInvariant()) { "mtp" { "MTP" } "dflash2" { "DFlash2" } default { $basaltDrafter } }
+        $modelLabel    = if ($activeStrataProfile -eq "basalt-uncensored") { "Qwen4-35B-A3B NVFP4 HERETIC uncensored + $basaltDrafterNice (Basalt :8097)" } else { "Qwen4-35B-A3B NVFP4 + $basaltDrafterNice (Basalt :8097)" }
+        $modelSize     = "18.9 GiB CUDA + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K"
         $ctxSize       = "524288"
     } elseif ($activeStrataProfile -eq "qwen4") {
         $modelLabel    = "Qwen4-35B-A3B UD-Q4_K_XL (llama.cpp :8097)"
