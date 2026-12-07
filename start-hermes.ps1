@@ -3,7 +3,7 @@
 #   .\start-hermes.ps1            -> arranca todo (llama-server + gateway + broker + ...)
 #   .\start-hermes.ps1 -LlamaOnly -> SOLO llama-server con el perfil seleccionado
 #   .\start-hermes.ps1 -Model qwen38_27b_unsloth_q6k_mtp -> usa ese modelo en este arranque (no modifica el default)
-param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored')][string]$StrataProfile)
+param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored','basalt','basalt-uncensored','qwen4')][string]$StrataProfile)
 #   .\start-hermes.ps1 -StrataProfile uncensored -> fija y persiste el perfil de Strata (normal = sin control vector, por defecto)
 
 # ---- CONFIGURACION ----
@@ -13,13 +13,17 @@ param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored')][s
 # MTP tampoco funciona con multimodal. Volver a ik_llama cuando ambos problemas esten resueltos.
 $useLlamaInstall = "stable"
 
-# Modelo LLM: "qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_unsloth_q6k_dflash2", "qwen38_27b_nvfp4_q8attn_mtp", "gemma4", "qwen38_flashnext_nvfp4"
+# Modelo LLM: "qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_unsloth_q6k_dflash2", "qwen38_27b_nvfp4_q8attn_mtp", "gemma4", "qwen38_flashnext_nvfp4", "ignis_27b_nvfp4"
 # 2026-08-31: DFlash2 queda como perfil experimental tras el A/B; no usar como
 # default hasta que llama.cpp resuelva la corrupción del draft KV con mtmd (#27408).
 # 2026-10-04: Strata NVFP4 (Qwen3.8-Flash-Next 125B MoE, OrcaRouter uncensored, NVFP4 4.5-bit,
 # MTP integrado, low-RAM mode 64GB RAM, vision, ctx 262K, API en :8097).
 # 2026-10-17: el pack orca fue RETIRADO y sustituido por el bundle oficial qwen-nvfp4-gptq
 # (+ control vector uncensor); los ficheros de orca se borraron. Rutas en el bloque de abajo.
+# 2026-11-13: prueba del engine ignis (Qwen3.8-27B NVFP4+DFlash2) — descartado
+# (modelo 27B menos capaz que el 177B y el spec-decode rinde mal en contexto largo).
+# 2026-11-13 (final): Strata flash-next en modo NORMAL (el quant normal se nota mas
+# inteligente que uncensored para Cocobot).
 $useModel = "qwen38_flashnext_nvfp4"
 if ($Model) { $useModel = $Model }
 
@@ -56,20 +60,34 @@ if (-not $env:WT_SESSION) {
     }
 }
 
+# Paths: scripts in local scripts/ folder, binaries & models in Openclaw/
+$scriptsRoot = Join-Path $PSScriptRoot "scripts"
+$openclawRoot = Join-Path (Split-Path $PSScriptRoot) "Openclaw"
+
+# Resolver perfil activo de :8097 antes de pintar el banner
+$strataCfgDirEarly = Join-Path $openclawRoot "strata-nvfp4\strata-nvfp4\config"
+$strataProfileFileEarly = Join-Path $strataCfgDirEarly "strata-profile.txt"
+if ($StrataProfile -and (Test-Path $strataCfgDirEarly)) {
+    $profileComments = @(Get-Content $strataProfileFileEarly -ErrorAction SilentlyContinue | Select-Object -Skip 1)
+    Set-Content -Path $strataProfileFileEarly -Value (@($StrataProfile) + $profileComments) -Encoding ASCII
+}
+$activeStrataProfile = if (Test-Path $strataProfileFileEarly) { "$(Get-Content $strataProfileFileEarly -TotalCount 1)".Trim() } else { "normal" }
+if (-not $activeStrataProfile) { $activeStrataProfile = "normal" }
+
 Write-Host "========================================" -ForegroundColor Magenta
 $bannerTitle = if ($LlamaOnly) { "  Solo llama-server" } else { "  Hermes Agent Startup Script" }
 Write-Host $bannerTitle -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
-Write-Host "  Modelo: $useModel" -ForegroundColor Gray
+if ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("qwen4","basalt","basalt-uncensored")) {
+    Write-Host "  Modelo: qwen4-35b (perfil :8097 = $activeStrataProfile)" -ForegroundColor Gray
+} else {
+    Write-Host "  Modelo: $useModel" -ForegroundColor Gray
+}
 Write-Host "  llama.cpp: $useLlamaInstall" -ForegroundColor Gray
 Write-Host "  Browser tool: $useBrowserTool" -ForegroundColor Gray
 Write-Host "  Open WebUI: $useOpenWebUI" -ForegroundColor Gray
 Write-Host "  Hermes WebUI: $useHermesWebUI" -ForegroundColor Gray
 Write-Host ""
-
-# Paths: scripts in local scripts/ folder, binaries & models in Openclaw/
-$scriptsRoot = Join-Path $PSScriptRoot "scripts"
-$openclawRoot = Join-Path (Split-Path $PSScriptRoot) "Openclaw"
 
 # Helper: find a script locally first, then fall back to Openclaw
 function Find-Script {
@@ -132,14 +150,21 @@ function Get-StrataState {
     param([int]$Port = 8097)
     try {
         $h = Invoke-RestMethod -Uri "http://localhost:${Port}/health" -Method Get -TimeoutSec 3 -ErrorAction Stop
-        if ($h.loaded) { return "loaded" } else { return "dead" }
+        if ($h.loaded) { return "loaded" }
+        if ($h.status -eq "ok") {
+            try {
+                $m = Invoke-RestMethod -Uri "http://localhost:${Port}/v1/models" -Method Get -TimeoutSec 3 -ErrorAction Stop
+                if ($m.data -and $m.data.Count -gt 0) { return "loaded" }
+            } catch {}
+        }
+        return "dead"
     } catch { return "down" }
 }
 
 function Stop-Strata {
     param([int]$Port = 8097)
     Get-CimInstance Win32_Process |
-        Where-Object { ($_.CommandLine -like "*serve.server*--engine strata*" -and $_.CommandLine -like "*--port $Port*") -or $_.Name -in @("strata.exe", "strata-vision.exe") } |
+        Where-Object { ($_.CommandLine -like "*serve.server*--engine strata*" -and $_.CommandLine -like "*--port $Port*") -or ($_.Name -in @("python.exe","pythonw.exe") -and $_.CommandLine -like "*serve.server*--engine-bin*basalt.exe*") -or $_.Name -in @("strata.exe", "strata-vision.exe", "basalt.exe", "basalt-vision.exe") -or ($_.Name -eq "llama-server.exe" -and $_.CommandLine -like "*--port $Port*") } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
 }
@@ -167,6 +192,115 @@ function Stop-WallpaperEngine {
     $wePidArgs = ($weProcs | ForEach-Object { "/PID " + $_.Id }) -join ' '
     $watchCmd = "ping -n 13 127.0.0.1 -w 1000 >nul & taskkill /F $wePidArgs >nul 2>nul"
     try { Start-Process cmd.exe -ArgumentList '/c', $watchCmd -WindowStyle Hidden } catch {}
+}
+
+function Stop-Steam {
+    # 2026-11-09: Steam (cliente + steamwebhelpers) acumula 1-1.5 GiB de RAM
+    # con el motor corriendo; contribuyo comprobado a los abortos 'RAM low'
+    # del guard del 09/11. Se cierra antes de lanzar el modelo para dar ese
+    # margen al presupuesto de expertos. taskkill /T se lleva los hijos
+    # steamwebhelper. A diferencia de Wallpaper Engine, Steam no se relanza
+    # solo al matarlo (vuelve cuando el usuario abre un juego).
+    $stProcs = Get-Process -Name 'steam' -ErrorAction SilentlyContinue
+    if (-not $stProcs) { return }
+    Write-Host "  Cerrando Steam en segundo plano (libera RAM para el modelo)..." -ForegroundColor DarkCyan
+    foreach ($sp in $stProcs) {
+        try { Start-Process cmd.exe -ArgumentList '/c', "taskkill /F /T /PID $($sp.Id) >nul 2>nul" -WindowStyle Hidden } catch {}
+    }
+}
+
+function Stop-NvidiaApp {
+    # 2026-11-09: la NVIDIA App (GUI + overlay + contenedores de sesion) acumula
+    # ~500 MB nada mas abrir sesion. El DLSS Override NO se pierde al cerrarla:
+    # vive en el perfil del driver, no en la app. El servicio NvContainerLocalSystem
+    # se dejo en MANUAL (09/11) para que los contenedores de sesion no renazcan;
+    # NVDisplay.Container (driver) NO se toca. Si hace falta la app (ajustar un
+    # DLSS Override), lanzar E:\Workspace\Hermes\nvidia-app.cmd que reactiva el
+    # servicio y la abre. Esta funcion cubre el caso de app abierta al relanzar
+    # Hermes: mata solo procesos de la sesion de usuario (SessionId -ne 0).
+    $userSession = (Get-Process -Id $PID).SessionId
+    $nvProcs = Get-Process -Name 'NVIDIA App','NVIDIA Overlay','NVIDIA Backend','NVIDIA Web Helper','nvcontainer','nvtray' -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -ne 0 -and $_.SessionId -eq $userSession }
+    if ($nvProcs) {
+        Write-Host "  Cerrando NVIDIA App en segundo plano (libera RAM para el modelo)..." -ForegroundColor DarkCyan
+        foreach ($np in $nvProcs) {
+            try { Start-Process cmd.exe -ArgumentList '/c', "taskkill /F /T /PID $($np.Id) >nul 2>nul" -WindowStyle Hidden } catch {}
+        }
+    }
+    # El servicio NvContainerLocalSystem resucita los contenedores en ~1 s si
+    # sigue vivo (y el auto-update de NVIDIA lo re-activaba: hoy tarea
+    # self-update deshabilitada + esta tarea). Parar servicios exige admin:
+    # se delega en la tarea elevada 'Cocobot NVIDIA Quiet' (sin UAC). Si no
+    # existe (equipo nuevo), el taskkill de arriba hace lo que puede.
+    if (Get-ScheduledTask -TaskName 'Cocobot NVIDIA Quiet' -ErrorAction SilentlyContinue) {
+        try { schtasks /Run /TN 'Cocobot NVIDIA Quiet' 2>$null | Out-Null } catch {}
+    }
+}
+
+function Stop-Nextcloud {
+    # 2026-11-09: el cliente Nextcloud se cierra al arrancar Hermes (sync de
+    # Documents en pausa mientras Hermes este arriba; no se auto-relanza, el
+    # renace en el siguiente inicio de sesion). taskkill sin miramientos:
+    # Nextcloud no tiene watchdog de relanzamiento y la sync se reanuda sola.
+    $ncProcs = Get-Process -Name 'nextcloud','nextcloud-crashtool' -ErrorAction SilentlyContinue
+    if (-not $ncProcs) { return }
+    Write-Host "  Cerrando Nextcloud en segundo plano (sync en pausa hasta el proximo login)..." -ForegroundColor DarkCyan
+    foreach ($np in $ncProcs) {
+        try { Start-Process cmd.exe -ArgumentList '/c', "taskkill /F /T /PID $($np.Id) >nul 2>nul" -WindowStyle Hidden } catch {}
+    }
+}
+
+function Stop-FireStorm {
+    # 2026-11-09: Zotac FireStorm gestiona el OC de la 5090 (perfil GPU_0_Start_OC:
+    # core +240, mem +2500, power 104%) y se autoarranca por la clave WOW6432Node
+    # 'FireStormStartUpAutoRun'. El OC queda APLICADO EN EL DRIVER al iniciar sesion
+    # y sobrevive al cierre de la app (verificado: power.limit 598W con FireStorm
+    # muerto). Cerrarla aqui solo quita la bandeja (59 MB); el OC se mantiene hasta
+    # el reinicio. NO quitar su clave de arranque o el proximo boot la grafica ira
+    # de serie. AutoOverClock=1 en su cfg.
+    $fsProcs = Get-Process -Name 'FireStorm' -ErrorAction SilentlyContinue
+    if (-not $fsProcs) { return }
+    Write-Host "  Cerrando Zotac FireStorm en segundo plano (el OC queda aplicado en el driver)..." -ForegroundColor DarkCyan
+    # FireStorm corre ELEVADO (el OC lo exige): taskkill desde este script sin
+    # elevar da Acceso denegado (verificado 09/11). Se delega en la tarea
+    # elevada 'Cocobot Stop FireStorm' (sin UAC); el taskkill local se intenta
+    # igualmente por si la tarea no existe.
+    if (Get-ScheduledTask -TaskName 'Cocobot Stop FireStorm' -ErrorAction SilentlyContinue) {
+        try { schtasks /Run /TN 'Cocobot Stop FireStorm' 2>$null | Out-Null } catch {}
+    }
+    foreach ($fp in $fsProcs) {
+        try { Start-Process cmd.exe -ArgumentList '/c', "taskkill /F /T /PID $($fp.Id) >nul 2>nul" -WindowStyle Hidden } catch {}
+    }
+}
+
+function Stop-AsusSuite {
+    # 2026-11-10: a peticion de Raul se cierra tambien la suite ASUS de sesion
+    # (Armoury Crate + su infraestructura asus_framework/SocketServer/AcPower/
+    # NoiseCanceling/DipAway ~700 MB, SonicStudio 'asusns' y SoundKeeper).
+    # Los SERVICIOS (AsusFanControlService, ArmouryCrate.Service, ROGLive...)
+    # no se tocan: la ventilacion va por BIOS y son de sesion 0. Renacen en el
+    # siguiente login (tareas ASUS de logon intactas) y este script los vuelve
+    # a cerrar. Aviso: SoundKeeper mantiene el dispositivo de audio despierto;
+    # si el audio del monitor/AVR se cortara durante sesiones de Hermes, es el
+    # culpable ausente (reabrir desde Menu Inicio -> Programas -> Inicio).
+    $asusProcs = Get-Process -Name 'ArmouryCrate','ArmouryCrate.UserSessionHelper','asus_framework','ArmourySocketServer','ArmourySwAgent','asusns','AcPowerNotification','NoiseCancelingEngine','DipAwayMode','GpuFanHelper','CPUMetricsServer','SoundKeeper64' -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -ne 0 }
+    if (-not $asusProcs) {
+        # Aun sin procesos, la tarea desactiva el watchdog (ArmouryCrateService +
+        # tareas ASUS de Task Scheduler que lo renacen por padre svchost/service).
+        if (Get-ScheduledTask -TaskName 'Cocobot ASUS Quiet' -ErrorAction SilentlyContinue) {
+            try { schtasks /Run /TN 'Cocobot ASUS Quiet' 2>$null | Out-Null } catch {}
+        }
+        return
+    }
+    $mb = [math]::Round(($asusProcs | Measure-Object PrivateMemorySize -Sum).Sum/1MB)
+    Write-Host "  Cerrando suite ASUS + SonicStudio + SoundKeeper (~${mb} MB)..." -ForegroundColor DarkCyan
+    foreach ($ap in $asusProcs) {
+        try { Start-Process cmd.exe -ArgumentList '/c', "taskkill /F /T /PID $($ap.Id) >nul 2>nul" -WindowStyle Hidden } catch {}
+    }
+    if (Get-ScheduledTask -TaskName 'Cocobot ASUS Quiet' -ErrorAction SilentlyContinue) {
+        try { schtasks /Run /TN 'Cocobot ASUS Quiet' 2>$null | Out-Null } catch {}
+    }
 }
 
 function Get-LlamaInstallInfo {
@@ -211,13 +345,36 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
     $modelLabel    = "Gemma 4 31B-it UD-Q4_K_XL"
     $modelSize     = "17.5 GB, vision+thinking"
     $ctxSize       = "100000"
-} elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
-    $modelLabel    = "Qwen3.8-Flash-Next NVFP4-GPTQ (Strata)"
-    $modelSize     = "5.6 GB native + 65 GB experts (NVFP4-GPTQ) + 48 GB PLE + 1.2 GB embd + 0.8 GB MTP + 0.9 GB vision, uncensor por control vector, low-RAM mode, ctx 262K"
+} elseif ($useModel -eq "ignis_27b_nvfp4") {
+    # Engine ignis (gpillon) 0.10.0: specialize en Qwen3.8; NVFP4 + DFlash2 + KV hq-e8-2b
+    $modelLabel    = "Qwen3.8-27B NVFP4 full + DFlash2 (ignis)"
+    $modelSize     = "18.1 GiB NVFP4 con drafter injertado, KV hq-e8-2b (9,2 KB/tok), ctx nativo 262144 sin YaRN, :8097"
     $ctxSize       = "262144"
+} elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
+    if ($activeStrataProfile -in @("basalt","basalt-uncensored")) {
+        $modelLabel    = if ($activeStrataProfile -eq "basalt-uncensored") { "Qwen4-35B-A3B NVFP4 HERETIC uncensored + DFlash2 (Basalt :8097)" } else { "Qwen4-35B-A3B NVFP4 + DFlash2 (Basalt :8097)" }
+        $modelSize     = "18.9 GiB CUDA + DFlash2 + PLE NVMe, KV int8, vision GPU, ctx 512K"
+        $ctxSize       = "524288"
+    } elseif ($activeStrataProfile -eq "qwen4") {
+        $modelLabel    = "Qwen4-35B-A3B UD-Q4_K_XL (llama.cpp :8097)"
+        $modelSize     = "35B MoE (3B activos), UD-Q4_K_XL, vision+thinking, KV Q8_0/Q5_1 + draft MTP, ctx 262K"
+        $ctxSize       = "262144"
+    } else {
+        $modelLabel    = "Qwen3.8-Flash-Next NVFP4-GPTQ (Strata)"
+        $modelSize     = "5.6 GB native + 65 GB experts (NVFP4-GPTQ) + 48 GB PLE + 1.2 GB embd + 0.8 GB MTP + 0.9 GB vision, uncensor por control vector, low-RAM mode, ctx 262K"
+        $ctxSize       = "262144"
+    }
 } else {
-    throw "Perfil de modelo desconocido: '$useModel'. Perfiles validos: qwen38_27b_unsloth_q6k_mtp, qwen38_27b_unsloth_q6k_dflash2, qwen38_27b_nvfp4_q8attn_mtp, gemma4, qwen38_flashnext_nvfp4."
+    throw "Perfil de modelo desconocido: '$useModel'. Perfiles validos: qwen38_27b_unsloth_q6k_mtp, qwen38_27b_unsloth_q6k_dflash2, qwen38_27b_nvfp4_q8attn_mtp, gemma4, qwen38_flashnext_nvfp4, ignis_27b_nvfp4."
 }
+
+# 2026-11-13 (Cocobot): ruta del perfil ignis (independiente de $useModel)
+$ignisHome        = Join-Path $openclawRoot "ignis"
+$ignisExe         = Join-Path $ignisHome "app\ignis-v0.10.0-x86_64-pc-windows-msvc\ignis-server.exe"
+$ignisStartScript = Join-Path $ignisHome "start-ignis.cmd"
+$ignisModelFile   = Join-Path $ignisHome "models\qwen3_8_27b_nvfp4full-v2.ninfer"
+$ignisLogFile     = Join-Path $ignisHome "logs\ignis-server.log"
+$ignisPort        = 8097
 
 # Sampling params — single source of truth for both llama-server and broker restarts
 # 2026-08-15: qwen38 = 1.0 (recomendación oficial Unsloth para 3.8 thinking-only;
@@ -243,6 +400,16 @@ $env:OPENCLAW_LLAMA_MTP_DRAFT_P_MIN = "0"
 
 # Wallpaper Engine consume GPU en segundo plano y ralentiza la carga/inferencia
 Stop-WallpaperEngine
+# Steam consume 1-1.5 GiB de RAM que el presupuesto de expertos agradece (09/11)
+Stop-Steam
+# La NVIDIA App (GUI + overlay + contenedores) acumula ~500 MB desde el inicio de sesion (09/11)
+Stop-NvidiaApp
+# Nextcloud en pausa mientras Hermes corre; renace solo en el siguiente login (09/11)
+Stop-Nextcloud
+# FireStorm: solo se cierra la bandeja; el OC de la 5090 queda en el driver (09/11)
+Stop-FireStorm
+# Suite ASUS (Armoury Crate/AI Suite sesion) + SonicStudio + SoundKeeper (10/11)
+Stop-AsusSuite
 
 Write-Host "[1/6] Comprobando llama-server ($modelLabel)..." -ForegroundColor Yellow
 
@@ -300,10 +467,7 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
     # a cocobot.json en CADA lanzamiento (este script y el broker) -> mismos parametros siempre.
     $strataCfgDir = Split-Path $strataConfig
     $strataProfileFile = Join-Path $strataCfgDir "strata-profile.txt"
-    if ($StrataProfile) { Set-Content -Path $strataProfileFile -Value $StrataProfile -NoNewline -Encoding ASCII }
-    $activeStrataProfile = if (Test-Path $strataProfileFile) { (Get-Content $strataProfileFile -Raw).Trim() } else { "normal" }
-    if (-not $activeStrataProfile) { $activeStrataProfile = "normal" }
-    Write-Host "  Perfil Strata: $activeStrataProfile" -ForegroundColor DarkCyan
+    Write-Host "  Perfil :8097: $activeStrataProfile" -ForegroundColor DarkCyan
     $strataProfileConfigs = @(Get-ChildItem -Path $strataCfgDir -Filter "cocobot-*.json" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^cocobot-(normal|uncensored)\.json$' } | ForEach-Object { $_.FullName })
     foreach ($pcfg in $strataProfileConfigs) {
         $cfgJson = Get-Content $pcfg -Raw | ConvertFrom-Json
@@ -315,12 +479,53 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
             Write-Host "  Strata sampling por defecto -> temp 1.0, top_p 0.95, top_k 20 ($(Split-Path $pcfg -Leaf))" -ForegroundColor DarkCyan
         }
     }
+} elseif ($useModel -eq "ignis_27b_nvfp4") {
+    # ignis: servidor propio en :8097 (rutas en el bloque $ignis* de arriba)
+    $modelFile    = $ignisModelFile
 } else {
     throw "Perfil de modelo desconocido: '$useModel'."
 }
 $llamaPort = 30000
 
-if ($useModel -eq "qwen38_flashnext_nvfp4") {
+if ($useModel -eq "ignis_27b_nvfp4") {
+    # ignis: engine propio en :8097 (igual contrato que Strata para el broker/WSL)
+    if (-not (Test-Path $ignisExe)) {
+        Write-Host "[!] No se encuentra ignis-server.exe en $ignisExe" -ForegroundColor Red
+    }
+    elseif (-not (Test-Path $ignisModelFile)) {
+        Write-Host "[!] No se encuentra el artefacto ignis en $ignisModelFile" -ForegroundColor Red
+    }
+    else {
+        # 2026-11-13: si Strata ocupa :8097, pararlo primero (si no, ignis no
+        # puede bind y Strata quedaria huérfano en el puerto).
+        $ignisProc = Get-Process -Name "ignis-server" -ErrorAction SilentlyContinue
+        if (-not $ignisProc) {
+            $strataState0 = Get-StrataState -Port $ignisPort
+            if ($strataState0 -ne "down") {
+                Write-Host "  Parando Strata (ocupa :$ignisPort)..." -ForegroundColor Yellow
+                Stop-Strata -Port $ignisPort
+            }
+        }
+        $ignisKeyFile = Join-Path $env:USERPROFILE ".hermes\secrets\strata-api-key"
+        $ignisKey = if (Test-Path $ignisKeyFile) { (Get-Content $ignisKeyFile -TotalCount 1).Trim() } else { $null }
+        if ($ignisProc) {
+            Write-Host "[OK] ignis ya esta corriendo en puerto $ignisPort" -ForegroundColor Green
+        }
+        else {
+            Write-Host "[X] ignis no esta corriendo. Iniciando... ($modelLabel)" -ForegroundColor Red
+            Write-Host "  Artefacto: $ignisModelFile" -ForegroundColor Gray
+            if ($useWTTabs) {
+                wt.exe -w 0 new-tab --title "ignis Server :$ignisPort" -- cmd /c "`"$ignisStartScript`" & exit 0"
+            }
+            else {
+                Start-Process cmd.exe -ArgumentList "/c", "`"$ignisStartScript`"" -WindowStyle Minimized
+            }
+            Write-Host "  ignis lanzado (modelo 18.1 GiB se carga en 1-3 min; log: $ignisLogFile)" -ForegroundColor Gray
+            $llamaNeedsWarmup = $true
+        }
+    }
+}
+elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
     # Strata NVFP4: arranca su propio servidor en lugar de llama-server
     if (-not (Test-Path $strataExe)) {
         Write-Host "[!] No se encuentra strata.exe en $strataExe" -ForegroundColor Red
@@ -353,7 +558,8 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
         Write-Host "[!] No se encuentra STRATA_API_KEY en $strataStartScript" -ForegroundColor Red
     }
     else {
-        $strataLogFile = Join-Path (Split-Path $strataStartScript) "strata.log"
+        $strataLogFile = if ($activeStrataProfile -in @("basalt","basalt-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } elseif ($activeStrataProfile -eq "qwen4") { Join-Path $openclawRoot "models\qwen4-35b-a3b\llama-server.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
+        $engineTitle8097 = if ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored)" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4)" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp)" } else { "Strata" }
         # El gateway WSL llega a Strata por la IP del host: necesita regla de entrada como la de :30000
         if (-not (Get-NetFirewallRule -DisplayName "Strata Server" -ErrorAction SilentlyContinue)) {
             Write-Host "  Creando regla de firewall para :$strataPort (acceso desde WSL)..." -ForegroundColor DarkCyan
@@ -362,14 +568,25 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
             if ($isAdminNow) { Invoke-Expression $fwCmd }
             else { Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -Command $fwCmd" -WindowStyle Hidden -Wait }
         }
+        # 2026-11-13: si ignis-server ocupa :8097, pararlo primero (si no,
+        # start-cocobot.cmd no logra bind y Strata arranca a medias).
+        $ignisProcs = Get-Process -Name "ignis-server" -ErrorAction SilentlyContinue
+        if ($ignisProcs) {
+            Write-Host "  Parando ignis-server (ocupa :$strataPort)..." -ForegroundColor Yellow
+            $ignisProcs | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+            for ($i = 0; $i -lt 15; $i++) {
+                if (-not (Get-Process -Name "ignis-server" -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Seconds 2
+            }
+        }
         $strataState = Get-StrataState -Port $strataPort
 
         if ($strataState -eq "loaded") {
-            Write-Host "[OK] Servidor Strata ya esta corriendo en puerto $strataPort" -ForegroundColor Green
+            Write-Host "[OK] Servidor $engineTitle8097 ya esta corriendo en puerto $strataPort" -ForegroundColor Green
         }
         else {
             if ($strataState -eq "dead") {
-                Write-Host "[!] El servidor Strata responde en :$strataPort pero el motor no esta cargado. Reiniciando..." -ForegroundColor Yellow
+                Write-Host "[!] El servidor $engineTitle8097 responde en :$strataPort pero el motor no esta cargado. Reiniciando..." -ForegroundColor Yellow
                 Stop-Strata -Port $strataPort
             }
             # 2026-10-10: vaciar working sets de procesos no criticos ANTES de lanzar
@@ -379,7 +596,7 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
                 if (-not ('CocoTrimmer' -as [type])) {
                     Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class CocoTrimmer{[DllImport("psapi.dll")]public static extern bool EmptyWorkingSet(IntPtr hProcess);}' -ErrorAction Stop
                 }
-                $trimDeny = @('System','Idle','Secure System','Memory Compression','Registry','smss','csrss','wininit','winlogon','services','lsass','fontdrvhost','strata','strata-vision','MsMpEng','NvContainer','nvcontainer','RtkAudUService','dwm','powershell','pwsh')
+                $trimDeny = @('System','Idle','Secure System','Memory Compression','Registry','smss','csrss','wininit','winlogon','services','lsass','fontdrvhost','strata','strata-vision','basalt','basalt-vision','MsMpEng','NvContainer','nvcontainer','RtkAudUService','dwm','powershell','pwsh')
                 $trimOk = 0
                 foreach ($tp in (Get-Process -ErrorAction SilentlyContinue)) {
                     if ($trimDeny -contains $tp.ProcessName) { continue }
@@ -389,16 +606,16 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
             } catch {
                 Write-Host "  Working-set trim no disponible: $($_.Exception.Message)" -ForegroundColor DarkGray
             }
-            Write-Host "[X] Servidor Strata no esta corriendo. Iniciando..." -ForegroundColor Red
+            Write-Host "[X] Servidor $engineTitle8097 no esta corriendo. Iniciando..." -ForegroundColor Red
             Write-Host "  Modelo: $modelLabel ($modelSize)" -ForegroundColor Gray
             Write-Host "  Contexto: $ctxSize tokens" -ForegroundColor Gray
             if ($useWTTabs) {
-                wt.exe -w 0 new-tab --title "Strata Server :$strataPort" -- cmd /c "`"$strataStartScript`" & exit 0"
+                wt.exe -w 0 new-tab --title "$engineTitle8097 Server :$strataPort" -- cmd /c "`"$strataStartScript`" & exit 0"
             }
             else {
                 Start-Process cmd.exe -ArgumentList "/c", "`"$strataStartScript`"" -WindowStyle Minimized
             }
-            Write-Host "  Strata lanzado (modelo se carga en segundo plano, 1-3 min)" -ForegroundColor Gray
+            Write-Host "  $engineTitle8097 lanzado (modelo se carga en segundo plano, 1-3 min)" -ForegroundColor Gray
             Write-Host "  Log: $strataLogFile" -ForegroundColor Gray
             $llamaNeedsWarmup = $true
         }
@@ -551,8 +768,9 @@ Write-Host ""
 # WebUI, port proxies...) no se toca.
 if ($LlamaOnly) {
     $isStrata = $useModel -eq "qwen38_flashnext_nvfp4"
+    $isIgnis = $useModel -eq "ignis_27b_nvfp4"
     if ($llamaNeedsWarmup) {
-        $serverName = if ($isStrata) { "Strata" } else { "llama-server" }
+        $serverName = if ($isStrata) { "Strata" } elseif ($isIgnis) { "ignis" } else { "llama-server" }
         Write-Host "  Esperando a que $serverName cargue el modelo..." -ForegroundColor Yellow
         $maxWait = 300
         $waited = 0
@@ -563,6 +781,8 @@ if ($LlamaOnly) {
             try {
                 if ($isStrata) {
                     if ((Get-StrataState -Port $strataPort) -ne "loaded") { throw "not loaded" }
+                } elseif ($isIgnis) {
+                    $null = Invoke-RestMethod -Uri "http://localhost:${ignisPort}/v1/models" -Headers @{ Authorization = "Bearer $ignisKey" } -TimeoutSec 3 -ErrorAction Stop
                 } else {
                     $null = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/health" -Method Get -TimeoutSec 3 -ErrorAction Stop
                 }
@@ -574,11 +794,14 @@ if ($LlamaOnly) {
             }
         }
         if (-not $llamaReady) {
-            $logHint = if ($isStrata) { $strataLogFile } else { $llamaLogFile }
+            $logHint = if ($isStrata) { $strataLogFile } elseif ($isIgnis) { $ignisLogFile } else { $llamaLogFile }
             Write-Host "[!] $serverName no ha respondido en $maxWait s; revisa el log: $logHint" -ForegroundColor Yellow
         }
         elseif ($isStrata) {
             Write-Host "[OK] Strata listo (puerto $strataPort)" -ForegroundColor Green
+        }
+        elseif ($isIgnis) {
+            Write-Host "[OK] ignis listo (puerto $ignisPort)" -ForegroundColor Green
         }
         else {
             Invoke-LlamaWarmup -Port $llamaPort
@@ -592,11 +815,14 @@ if ($LlamaOnly) {
         try {
             if ($isStrata) {
                 $models = Invoke-RestMethod -Uri "http://localhost:${strataPort}/v1/models" -Headers @{ Authorization = "Bearer $strataApiKey" } -Method Get -TimeoutSec 10
+            } elseif ($isIgnis) {
+                $models = Invoke-RestMethod -Uri "http://localhost:${ignisPort}/v1/models" -Headers @{ Authorization = "Bearer $ignisKey" } -Method Get -TimeoutSec 10
             } else {
                 $models = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/v1/models" -Method Get -TimeoutSec 10
             }
             $runningIds = @($models.data | ForEach-Object { @($_.id); @($_.aliases) } | Where-Object { $_ })
-            $mismatch = -not ($useModel -in $runningIds -or ($isStrata -and "qwen3.8-flash-next-nvfp4" -in $runningIds))
+            $expectedAlias8097 = if ($activeStrataProfile -in @("qwen4","basalt","basalt-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
+            $mismatch = -not ($useModel -in $runningIds -or (($isStrata -or $isIgnis) -and ($expectedAlias8097 -in $runningIds -or "qwen3.8-flash-next-nvfp4" -in $runningIds)))
         } catch {
             Write-Host "  [!] No se pudo consultar /v1/models para verificar el perfil" -ForegroundColor Yellow
         }
@@ -617,6 +843,12 @@ if ($LlamaOnly) {
         Write-Host "  http://localhost:$strataPort  ($modelLabel)" -ForegroundColor Gray
         Write-Host "  API Key en ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
         Write-Host "  Para detenerlo: cierra la pestana 'Strata Server' o taskkill /F /IM strata.exe /IM strata-vision.exe" -ForegroundColor Gray
+    }
+    elseif ($isIgnis) {
+        Write-Host "  Solo ignis Server" -ForegroundColor Magenta
+        Write-Host "  http://localhost:$ignisPort  ($modelLabel)" -ForegroundColor Gray
+        Write-Host "  API Key en ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
+        Write-Host "  Para detenerlo: taskkill /F /IM ignis-server.exe" -ForegroundColor Gray
     }
     else {
         Write-Host "  Solo llama-server" -ForegroundColor Magenta
@@ -1066,6 +1298,9 @@ if ($llamaNeedsWarmup) {
         # 2026-10-14: no esperar a Strata (si falla al arrancar, el resto ya esta lanzado)
         Write-Host "  Strata carga en segundo plano (sin espera). Log: $strataLogFile" -ForegroundColor Gray
     }
+    elseif ($useModel -eq "ignis_27b_nvfp4") {
+        Write-Host "  ignis carga en segundo plano (sin espera). Log: $ignisLogFile" -ForegroundColor Gray
+    }
     elseif ($false) {
         Write-Host "  Esperando a que Strata cargue el modelo..." -ForegroundColor Yellow
         $maxWait = 300
@@ -1122,7 +1357,12 @@ Write-Host "  Todos los servicios lanzados" -ForegroundColor Green
 Write-Host "  Hermes gateway corriendo en pestana WSL" -ForegroundColor Gray
 Write-Host "  Hermes Desktop backend: http://localhost:$hermesDesktopPort" -ForegroundColor Gray
 if ($useModel -eq "qwen38_flashnext_nvfp4") {
-    Write-Host "  Strata API: http://localhost:8097/v1  ($modelLabel)" -ForegroundColor Gray
+    $summaryLabel8097 = if ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored) API" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4) API" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp) API" } else { "Strata API" }
+    Write-Host "  ${summaryLabel8097}: http://localhost:8097/v1  ($modelLabel)" -ForegroundColor Gray
+    Write-Host "  API Key: ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
+}
+elseif ($useModel -eq "ignis_27b_nvfp4") {
+    Write-Host "  ignis API: http://localhost:$ignisPort/v1  ($modelLabel)" -ForegroundColor Gray
     Write-Host "  API Key: ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
 }
 else {
@@ -1142,6 +1382,9 @@ finally {
     Write-Host ""
     if ($useModel -eq "qwen38_flashnext_nvfp4") {
         Write-Host "[cleanup] Strata sigue corriendo (puerto 8097). Para detenerlo: taskkill /F /IM strata.exe /IM strata-vision.exe" -ForegroundColor Gray
+    }
+    elseif ($useModel -eq "ignis_27b_nvfp4") {
+        Write-Host "[cleanup] ignis sigue corriendo (puerto $ignisPort). Para detenerlo: taskkill /F /IM ignis-server.exe" -ForegroundColor Gray
     }
     else {
         Write-Host "[cleanup] llama-server sigue corriendo (puerto $llamaPort). Para detenerlo: Stop-Process -Name llama-server -Force" -ForegroundColor Gray
