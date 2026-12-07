@@ -4,6 +4,16 @@ One-click startup scripts for running [Hermes Agent](https://github.com/NousRese
 
 This setup runs **everything locally** — no cloud APIs needed for the core LLM. Just a GPU, WSL, and a GGUF model.
 
+## Local LLM engines (since 2026-12)
+
+The default local engine is no longer plain llama.cpp: the stack now routes through **Basalt** (Blackwell sm_120 engine) serving **Qwen4-35B-A3B NVFP4 + DFlash2** on `:8097` (OpenAI-compatible API), with per-profile fallbacks to llama.cpp (`qwen4`) and the Strata NVFP4 fork (`normal`/`uncensored`). Full setup guide, requirements, live config, verification steps and the three engine updaters:
+
+- **Guía completa (ES):** [`llm-stack/README.md`](llm-stack/README.md)
+- **Full guide (EN):** [`llm-stack/README.en.md`](llm-stack/README.en.md)
+- Updaters: [`scripts/actualizar-basalt.bat`](scripts/actualizar-basalt.bat) · [`scripts/actualizar-strata-nvfp4.bat`](scripts/actualizar-strata-nvfp4.bat) · [`scripts/actualizar-llama-cpp.bat`](scripts/actualizar-llama-cpp.bat)
+
+The classic llama.cpp GGUF setup described below remains valid for other models and for the `qwen4` fallback profile.
+
 ## What This Does
 
 `start-hermes.bat` launches all services in Windows Terminal tabs with a single click:
