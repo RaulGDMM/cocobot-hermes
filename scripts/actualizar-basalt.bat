@@ -28,6 +28,9 @@ rem   08/11): driver R580+ y CUDA 13 runtime (cudart/cuBLAS) en PATH.
 rem HERMES_UPDATER_CHOICE=1|2|3 automatiza sin preguntas (camino Cocobot).
 rem HERMES_UPDATER_FORCE=1 anula el auto-cancel "misma version" (marker o CMakeLists
 rem   que mienten tras un build fallido: el arbol puede estar en main y el binario viejo).
+rem Las DLL de FFmpeg para video (av*.dll/sw*.dll) no las trae el archive:
+rem   tras volcar el archive se restauran desde backup-bin\ y se avisa si
+rem   faltan (si no, el motor arranca con "video off, no FFmpeg libraries").
 rem ============================================================
 
 set "BASALT_DIR=E:\Workspace\Openclaw\basalt"
@@ -122,6 +125,16 @@ if %ERRORLEVEL% GEQ 8 (echo FALLO al volcar tools\. & exit /b 1)
 robocopy "%ROOT%\data"  "%BASALT_DIR%\data"  /MIR /NFL /NDL /NJH /NJS
 if %ERRORLEVEL% GEQ 8 (echo FALLO al volcar data\. & exit /b 1)
 if exist "%ROOT%\requirements.txt" copy /y "%ROOT%\requirements.txt" "%BASALT_DIR%\requirements.txt" >nul
+
+rem Las libs FFmpeg para video (av*.dll, sw*.dll) NO vienen en el archive
+rem y robocopy /MIR las borra de bin\: restaurarlas desde backup-bin\ si el
+rem bin previo las tenia. Sin ellas el motor arranca con "video off".
+dir /b "%BASALT_DIR%\bin\avformat-*.dll" >nul 2>&1 || (
+    echo Restaurando libs FFmpeg desde backup-bin\...
+    xcopy /y "%BASALT_DIR%\backup-bin\av*.dll" "%BASALT_DIR%\bin\" >nul 2>&1
+    xcopy /y "%BASALT_DIR%\backup-bin\sw*.dll" "%BASALT_DIR%\bin\" >nul 2>&1
+)
+dir /b "%BASALT_DIR%\bin\avformat-*.dll" >nul 2>&1 && echo OK: libs FFmpeg en bin\ - video ON al arrancar. || echo AVISO: bin\ sin libs FFmpeg - video OFF. Copia a bin\ un build shared de gyan.dev o BtbN.
 > "%BASALT_DIR%\basalt-release.txt" echo %LATEST%
 echo.
 echo Instalado %LATEST% desde archive. basalt_config.json y models\ NO se han tocado.

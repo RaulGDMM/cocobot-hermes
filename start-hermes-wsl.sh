@@ -14,7 +14,8 @@ USE_TAILSCALE="${USE_TAILSCALE:-off}"
 
 LLAMA_PORT=30000
 IS_STRATA=0
-if [[ "${USE_MODEL}" == "qwen38_flashnext_nvfp4" ]]; then
+# ignis (start-ignis.cmd) imita a Strata: :8097, misma key y model-id
+if [[ "${USE_MODEL}" == "qwen38_flashnext_nvfp4" || "${USE_MODEL}" == "ignis_27b_nvfp4" ]]; then
   IS_STRATA=1
   LLAMA_PORT=8097
 fi
@@ -55,8 +56,9 @@ wait_for_llama_server() {
   local waited=0
   while (( waited < max_wait )); do
     if (( IS_STRATA )); then
-      # Strata responde /health aunque el motor haya muerto: exigir loaded=true
-      if curl -sf "http://${LLAMA_HOST}:${LLAMA_PORT}/health" 2>/dev/null | grep -Eq '"loaded": ?true'; then
+      # Strata responde /health aunque el motor haya muerto: exigir loaded=true; qwen4 (llama.cpp) expone /v1/models con "id"
+      if curl -sf "http://${LLAMA_HOST}:${LLAMA_PORT}/health" 2>/dev/null | grep -Eq '"loaded": ?true' \
+         || curl -sf "http://${LLAMA_HOST}:${LLAMA_PORT}/v1/models" 2>/dev/null | grep -q '"id"'; then
         echo "[OK] ${name} listo"
         return 0
       fi
@@ -241,10 +243,22 @@ fi
 echo ""
 
 # Sync context_length in config.yaml based on model
+STRATA_PROFILE_FILE="/mnt/e/Workspace/Openclaw/strata-nvfp4/strata-nvfp4/config/strata-profile.txt"
+ACTIVE_STRATA_PROFILE="normal"
+if [[ -f "$STRATA_PROFILE_FILE" ]]; then
+  ACTIVE_STRATA_PROFILE="$(head -n1 "$STRATA_PROFILE_FILE" 2>/dev/null | tr -d '\r' | xargs)"
+fi
 case "${USE_MODEL}" in
   qwen38_27b_unsloth_q6k_mtp) CTX_LEN=140000 ;;
   qwen38_27b_nvfp4_q8attn_mtp) CTX_LEN=230000 ;;
-  qwen38_flashnext_nvfp4) CTX_LEN=262144 ;;
+  qwen38_flashnext_nvfp4)
+    if [[ "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
+      CTX_LEN=524288
+    else
+      CTX_LEN=262144
+    fi
+    ;;
+  ignis_27b_nvfp4) CTX_LEN=262144 ;;
   gemma4)          CTX_LEN=100000 ;;
   *)               CTX_LEN=131072 ;;
 esac
@@ -259,7 +273,14 @@ if [[ -f "$HERMES_CONFIG" ]]; then
   sed -i "s/  context_length: .*/  context_length: ${CTX_LEN}/" "$HERMES_CONFIG"
   echo "[config] context_length actualizado a ${CTX_LEN}"
   case "${USE_MODEL}" in
-    qwen38_flashnext_nvfp4) MODEL_ALIAS="qwen3.8-flash-next-nvfp4" ;;
+    qwen38_flashnext_nvfp4)
+      if [[ "$ACTIVE_STRATA_PROFILE" == "qwen4" || "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
+        MODEL_ALIAS="qwen4-35b"
+      else
+        MODEL_ALIAS="qwen3.8-flash-next-nvfp4"
+      fi
+      ;;
+    ignis_27b_nvfp4)       MODEL_ALIAS="qwen3.8-flash-next-nvfp4" ;;
     qwen38_27b_*)          MODEL_ALIAS="qwen3.8-27b" ;;
     gemma4)                MODEL_ALIAS="gemma4-31b" ;;
     *)                     MODEL_ALIAS="qwen3.8-27b" ;;
@@ -267,6 +288,42 @@ if [[ -f "$HERMES_CONFIG" ]]; then
   if grep -q '^model:' "$HERMES_CONFIG"; then
     sed -i "0,/^  default: .*/s//  default: ${MODEL_ALIAS}/" "$HERMES_CONFIG"
     echo "[config] model.default=${MODEL_ALIAS}"
+  fi
+  if [[ "${USE_MODEL}" == "qwen38_flashnext_nvfp4" ]]; then
+    TARGET_MODEL="${MODEL_ALIAS}" python3 - "$HERMES_CONFIG" <<'PY' || true
+import os, sys, yaml
+p = sys.argv[1]
+target = os.environ["TARGET_MODEL"]
+other = "qwen3.8-flash-next-nvfp4" if target == "qwen4-35b" else "qwen4-35b"
+with open(p, encoding="utf-8") as f:
+    raw = f.read()
+data = yaml.safe_load(raw) or {}
+changed = False
+for cp in (data.get("custom_providers") or []):
+    if isinstance(cp, dict) and cp.get("name") == "strata":
+        if cp.get("models") != [target]:
+            cp["models"] = [target]
+            changed = True
+    elif isinstance(cp, dict) and cp.get("name") == "llama-server":
+        if list((cp.get("models") or {}).keys()) != [target]:
+            cp["models"] = {target: {}}
+            changed = True
+prov_strata = (data.get("providers") or {}).get("strata")
+if isinstance(prov_strata, dict) and prov_strata.get("models") != {target: {"supports_vision": True}}:
+    prov_strata["models"] = {target: {"supports_vision": True}}
+    changed = True
+for sec_name in ("auxiliary", "auxiliary_models"):
+    sec = data.get(sec_name)
+    if isinstance(sec, dict):
+        for k, v in sec.items():
+            if isinstance(v, dict) and v.get("provider") == "custom:strata" and v.get("model") == other:
+                v["model"] = target
+                changed = True
+if changed:
+    with open(p, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
+    print(f"[config] custom_providers/auxiliary -> {target}")
+PY
   fi
   if grep -q '^compression:' "$HERMES_CONFIG"; then
     sed -i "s/  protect_last_n: .*/  protect_last_n: 10/" "$HERMES_CONFIG"

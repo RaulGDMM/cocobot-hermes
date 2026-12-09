@@ -440,14 +440,20 @@ class BrokerState:
     def _strata_loaded(self) -> bool:
         try:
             h = request_json("GET", f"{self.config.llama_base_url}/health", timeout=3.0)
-            return bool(isinstance(h, dict) and h.get("loaded"))
+            if isinstance(h, dict) and h.get("loaded"):
+                return True
+            # Cocobot 2026-12-04: perfil "qwen4" = llama.cpp, cuyo /health no trae "loaded".
+            # Readiness real = /v1/models con data no vacio (antes de cargar el modelo esta vacio).
+            m = request_json("GET", f"{self.config.llama_base_url}/v1/models", timeout=3.0,
+                             api_key=self._strata_api_key())
+            return bool(isinstance(m, dict) and m.get("data"))
         except Exception:
             return False
 
     def _strata_process_exists(self) -> bool:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*serve.server*--engine strata*') } | Where-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $p -and $p.Threads.Count -gt 0 } | Measure-Object | Select-Object -ExpandProperty Count"],
+             "Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @('strata.exe','strata-vision.exe','basalt.exe','basalt-vision.exe','llama-server.exe')) -or ($_.Name -in @('python.exe','pythonw.exe') -and ($_.CommandLine -like '*serve.server*--engine strata*' -or $_.CommandLine -like '*serve.server*--engine-bin*basalt.exe*')) } | Where-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $p -and $p.Threads.Count -gt 0 } | Measure-Object | Select-Object -ExpandProperty Count"],
             capture_output=True, text=True, creationflags=CREATE_NO_WINDOW, check=False,
         )
         try:
@@ -461,7 +467,7 @@ class BrokerState:
             ["powershell", "-NoProfile", "-Command",
              "Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*serve.server*--engine strata*' -and $_.CommandLine -like '*--port "
              + str(self.config.llama_port)
-             + "*') -or ($_.Name -in @('strata.exe','strata-vision.exe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+             + "*') -or ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*serve.server*--engine-bin*basalt.exe*') -or ($_.Name -in @('strata.exe','strata-vision.exe','basalt.exe','basalt-vision.exe','llama-server.exe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
             capture_output=True, text=True, creationflags=CREATE_NO_WINDOW, check=False,
         )
         deadline = time.time() + 30
@@ -530,7 +536,7 @@ class BrokerState:
             "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;"
             'public class CocoTrimmer{[DllImport("psapi.dll")]public static extern bool EmptyWorkingSet(IntPtr hProcess);}\' -ErrorAction Stop\n'
             "$trimDeny = @('System','Idle','Secure System','Memory Compression','Registry','smss','csrss','wininit','winlogon','services','lsass',"
-            "'fontdrvhost','strata','strata-vision','MsMpEng','NvContainer','nvcontainer','RtkAudUService','dwm','powershell','pwsh')\n"
+            "'fontdrvhost','strata','strata-vision','basalt','MsMpEng','NvContainer','nvcontainer','RtkAudUService','dwm','powershell','pwsh')\n"
             "$trimOk = 0\n"
             "foreach ($tp in (Get-Process -ErrorAction SilentlyContinue)) {\n"
             "    if ($trimDeny -contains $tp.ProcessName) { continue }\n"
