@@ -115,11 +115,22 @@ def build_song_workflow(
     cfg: float,
     quality: str,
     reference_audio: str | None = None,
+    ref_mode: str = "cover",
+    remix_strength: float = 0.4,
+    cover_noise_strength: float = 0.2,
+    voice_reference: str | None = None,
     output_format: str = "mp3",
 ) -> dict[str, object]:
     """Build an ACE Step 1.5 song generation workflow (API format).
 
-    Uses the AceStepSFTGenerate all-in-one node for generation.
+    Plugin v1.5.x split architecture (2026-11 pack update):
+      AceStepSFTModelLoader -> MODEL/CLIP/VAE
+      AceStepSFTTextEncode  -> positive/negative conditioning
+      AceStepSFTGenerate    -> AUDIO at output index 5
+    Reference audio goes through the official Cover/Remix task node or the
+    pure-timbre ``reference_audio`` input. NEVER wire the legacy all-in-one
+    style (inline diffusion_model/caption on Generate) nor raw img2img
+    padding: both are dead ends (dead-DC output at long durations).
     """
 
     use_reference = reference_audio is not None
@@ -130,73 +141,116 @@ def build_song_workflow(
     guidance_mode = "standard_cfg"
     shift = 3.0
 
-    has_lyrics = bool(lyrics and lyrics.strip() and lyrics.strip().lower() != "[instrumental]")
+    has_lyrics = bool(lyrics and lyrics.strip() and lyrics.strip() != "[instrumental]" and lyrics.strip().lower() != "[instrumental]")
 
-    # --- AceStepSFTGenerate all-in-one node ---
     workflow: dict[str, object] = {
-        "1": {
-            "class_type": "AceStepSFTGenerate",
+        # --- Model loader: DiT + dual text encoders + audio VAE ---
+        "0": {
+            "class_type": "AceStepSFTModelLoader",
             "inputs": {
-                # Model files
                 "diffusion_model": unet_name,
                 "text_encoder_1": MODEL_CLIP1,
                 "text_encoder_2": MODEL_CLIP2,
                 "vae_name": MODEL_VAE,
-                # Text inputs
+            },
+        },
+        # --- Text conditioning (caption, lyrics, LM audio codes) ---
+        "3": {
+            "class_type": "AceStepSFTTextEncode",
+            "inputs": {
+                "clip": ["0", 1],
                 "caption": tags,
                 "lyrics": lyrics if has_lyrics else "[Instrumental]",
                 "instrumental": not has_lyrics,
-                # Sampling
                 "seed": seed,
-                "steps": steps,
-                "cfg": cfg,
-                "sampler_name": "euler",
-                "scheduler": "normal",
-                "denoise": 1.0,
-                "infer_method": "ode",
-                "guidance_mode": guidance_mode,
-                # Duration & metadata
                 "duration": duration,
                 "bpm": bpm,
                 "timesignature": timesig,
                 "language": language,
                 "keyscale": key,
-                # LLM audio code generation
                 "generate_audio_codes": True,
                 "lm_cfg_scale": 2.0,
                 "lm_temperature": 0.85,
                 "lm_top_p": 0.9,
                 "lm_top_k": 0,
                 "lm_min_p": 0.0,
-                # Schedule shift
+            },
+        },
+        # --- Sampling + decode ---
+        "1": {
+            "class_type": "AceStepSFTGenerate",
+            "inputs": {
+                "model": ["0", 0],
+                "positive": ["3", 0],
+                "negative": ["3", 1],
+                "vae": ["0", 2],
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler",
+                "scheduler": "normal",
+                "denoise": 1.0,
+                "duration": duration,
+                "infer_method": "ode",
+                "guidance_mode": guidance_mode,
                 "shift": shift,
-                # APG parameters (active only when guidance_mode="apg")
                 "apg_momentum": -0.75,
                 "apg_norm_threshold": 2.5,
                 "apg_eta": 0.0,
-                # Guidance interval: apply guidance in centered 50% of timesteps
                 "guidance_interval": 0.5,
+                "use_tiled_vae": True,
+                "decode_audio": True,
             },
         },
     }
 
-    # --- Reference audio for timbre/style transfer (img2img approach) ---
+    # --- Reference audio: official Cover task or pure timbre clone ---
     if use_reference:
         workflow["10"] = {
             "class_type": "LoadAudio",
             "inputs": {"audio": reference_audio},
         }
-        # Connect reference as source audio; denoise=0.7 preserves timbre
-        # while regenerating content with the new tags/lyrics.
-        workflow["1"]["inputs"]["latent_or_audio"] = ["10", 0]
-        workflow["1"]["inputs"]["denoise"] = 0.7
+        if ref_mode == "timbre":
+            # Official Gradio reference_audio: voice/timbre condition built
+            # from 3x10s windows; safe with any reference length.
+            workflow["1"]["inputs"]["reference_audio"] = ["10", 0]
+        elif ref_mode.startswith("cover"):
+            # Official Cover/Remix (Gradio Remix): melody+rhythm guide.
+            # preserve=True reuses the source as singer-identity ref.
+            # Reference MUST be longer than --duration (raw-pad guard).
+            workflow["11"] = {
+                "class_type": "AceStepSFTCoverRemix",
+                "inputs": {
+                    "source": ["10", 0],
+                    "source_conditioning": "semantic_fsq",
+                    "remix_strength": remix_strength,
+                    "cover_noise_strength": cover_noise_strength,
+                    "preserve_singer_identity": (ref_mode == "cover-preserve"),
+                },
+            }
+            if voice_reference:
+                # Separate singer/timbre identity (Gradio Reference Audio):
+                # source supplies melody+lyrics structure, voice_reference
+                # supplies WHO sings it. Overrides preserve_singer_identity.
+                workflow["12"] = {
+                    "class_type": "LoadAudio",
+                    "inputs": {"audio": voice_reference},
+                }
+                workflow["11"]["inputs"]["reference_audio"] = ["12", 0]
+            workflow["3"]["inputs"]["task"] = ["11", 0]
+            workflow["1"]["inputs"]["task"] = ["11", 0]
+        elif ref_mode == "img2img":
+            # LEGACY broken path (dead DC whenever the source is shorter than
+            # duration). Kept only for A/B forensics. Do not use.
+            workflow["1"]["inputs"]["latent_or_audio"] = ["10", 0]
+            workflow["1"]["inputs"]["denoise"] = 0.7
 
-    # --- Save output ---
+    # --- Save output (audio is Generate output index 5 in plugin v1.5.x) ---
     if output_format == "flac":
         workflow["2"] = {
             "class_type": "SaveAudio",
             "inputs": {
-                "audio": ["1", 0],
+                "audio": ["1", 5],
                 "filename_prefix": filename_prefix,
             },
         }
@@ -204,7 +258,7 @@ def build_song_workflow(
         workflow["2"] = {
             "class_type": "SaveAudioMP3",
             "inputs": {
-                "audio": ["1", 0],
+                "audio": ["1", 5],
                 "filename_prefix": filename_prefix,
                 "quality": "320k",
             },
@@ -231,10 +285,10 @@ def build_edit_workflow(
     denoise: float,
     output_format: str = "mp3",
 ) -> dict[str, object]:
-    """Build an ACE Step 1.5 song EDIT workflow (partial denoise on encoded original).
+    """Build an ACE Step 1.5 song EDIT workflow (partial denoise img2img).
 
-    Uses the AceStepSFTGenerate all-in-one node with
-    latent_or_audio input for img2img-style editing.
+    Migrated to the plugin v1.5.x split node graph. duration=0 derives the
+    latent length from the source audio.
     """
 
     unet_name = QUALITY_MODELS.get(quality, MODEL_UNET)
@@ -249,60 +303,70 @@ def build_edit_workflow(
             "class_type": "LoadAudio",
             "inputs": {"audio": original_audio},
         },
-        # AceStepSFTGenerate with partial denoise on original
-        "1": {
-            "class_type": "AceStepSFTGenerate",
+        "0": {
+            "class_type": "AceStepSFTModelLoader",
             "inputs": {
-                # Model files
                 "diffusion_model": unet_name,
                 "text_encoder_1": MODEL_CLIP1,
                 "text_encoder_2": MODEL_CLIP2,
                 "vae_name": MODEL_VAE,
-                # Text inputs
+            },
+        },
+        "3": {
+            "class_type": "AceStepSFTTextEncode",
+            "inputs": {
+                "clip": ["0", 1],
                 "caption": tags,
                 "lyrics": lyrics if has_lyrics else "[Instrumental]",
                 "instrumental": not has_lyrics,
-                # Sampling
                 "seed": seed,
-                "steps": steps,
-                "cfg": cfg,
-                "sampler_name": "euler",
-                "scheduler": "normal",
-                "denoise": denoise,
-                "infer_method": "ode",
-                "guidance_mode": guidance_mode,
-                # Source audio for img2img editing
-                "latent_or_audio": ["10", 0],
-                # Duration & metadata (use 0 = derive from source audio)
                 "duration": 0.0,
                 "bpm": bpm,
                 "timesignature": timesig,
                 "language": language,
                 "keyscale": key,
-                # LLM audio code generation
                 "generate_audio_codes": True,
                 "lm_cfg_scale": 2.0,
                 "lm_temperature": 0.85,
                 "lm_top_p": 0.9,
                 "lm_top_k": 0,
                 "lm_min_p": 0.0,
-                # Schedule shift
+            },
+        },
+        "1": {
+            "class_type": "AceStepSFTGenerate",
+            "inputs": {
+                "model": ["0", 0],
+                "positive": ["3", 0],
+                "negative": ["3", 1],
+                "vae": ["0", 2],
+                "latent_or_audio": ["10", 0],
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler",
+                "scheduler": "normal",
+                "denoise": denoise,
+                "duration": 0.0,
+                "infer_method": "ode",
+                "guidance_mode": guidance_mode,
                 "shift": shift,
-                # APG parameters
                 "apg_momentum": -0.75,
                 "apg_norm_threshold": 2.5,
                 "apg_eta": 0.0,
                 "guidance_interval": 0.5,
+                "use_tiled_vae": True,
+                "decode_audio": True,
             },
         },
     }
 
-    # --- Save output ---
+    # --- Save output (audio is Generate output index 5 in plugin v1.5.x) ---
     if output_format == "flac":
         workflow["2"] = {
             "class_type": "SaveAudio",
             "inputs": {
-                "audio": ["1", 0],
+                "audio": ["1", 5],
                 "filename_prefix": filename_prefix,
             },
         }
@@ -310,7 +374,7 @@ def build_edit_workflow(
         workflow["2"] = {
             "class_type": "SaveAudioMP3",
             "inputs": {
-                "audio": ["1", 0],
+                "audio": ["1", 5],
                 "filename_prefix": filename_prefix,
                 "quality": "320k",
             },
@@ -525,6 +589,10 @@ def generate_song(
     cfg: float,
     quality: str,
     reference_audio: str | None = None,
+    ref_mode: str = "cover",
+    remix_strength: float = 0.4,
+    cover_noise_strength: float = 0.2,
+    voice_reference: str | None = None,
     output_format: str = "mp3",
 ) -> str | None:
     """Generate one song. Returns an error message string, or None on success."""
@@ -544,6 +612,10 @@ def generate_song(
         cfg=cfg,
         quality=quality,
         reference_audio=reference_audio,
+        ref_mode=ref_mode,
+        remix_strength=remix_strength,
+        cover_noise_strength=cover_noise_strength,
+        voice_reference=voice_reference,
         output_format=output_format,
     )
 
@@ -726,7 +798,14 @@ def main() -> int:
     parser.add_argument("--language", default=DEFAULT_LANGUAGE, choices=LANGUAGE_OPTIONS, help=f"Language code (default {DEFAULT_LANGUAGE})")
     parser.add_argument("--key", default=DEFAULT_KEY, help=f"Key and scale (e.g. 'E minor', 'C major', default '{DEFAULT_KEY}')")
     parser.add_argument("--timesig", default=DEFAULT_TIMESIG, choices=TIMESIG_OPTIONS, help=f"Time signature (default {DEFAULT_TIMESIG})")
-    parser.add_argument("--reference-audio", default=None, help="Reference audio file for style/timbre transfer (wav/mp3/ogg/flac/m4a)")
+    parser.add_argument("--reference-audio", default=None, help="Reference audio file for cover/style/timbre (wav/mp3/ogg/flac/m4a)")
+    parser.add_argument("--voice-ref", default=None, help="With --ref-mode cover: separate singer/timbre identity audio (source keeps melody, voice_ref supplies WHO sings)")
+    parser.add_argument("--ref-mode", choices=["cover", "cover-preserve", "timbre", "img2img"], default="cover",
+                        help="cover=official Cover/Remix task (default); timbre=pure voice-timbre condition, any ref length; img2img=LEGACY broken path, do not use")
+    parser.add_argument("--remix-strength", type=float, default=0.4,
+                        help="Cover task: fraction of denoise steps guided by source context (official audio_cover_strength). 0.4=default; 0.6-0.8 for same-genre covers with strong melody adherence")
+    parser.add_argument("--cover-noise", type=float, default=0.2,
+                        help="Cover task: how much of the source recording to keep (higher=closer to original). 0.2=official default")
     parser.add_argument("--quality", choices=["xl-turbo", "xl-merge", "high", "standard"], default="xl-turbo",
                         help="Quality preset: xl-turbo=XL 4B decoder turbo (default, 8 steps), xl-merge=XL SFT+Turbo merge (8 steps, experimental), high=2B split, standard=AIO")
     parser.add_argument("--format", choices=["mp3", "flac"], default="mp3", help="Output audio format: mp3=320kbps lossy (default), flac=lossless")
@@ -842,6 +921,20 @@ def main() -> int:
             print(f"Error uploading reference audio: {exc}", file=sys.stderr)
             return 1
 
+    uploaded_voice_ref: str | None = None
+    if args.voice_ref:
+        vpath = Path(args.voice_ref)
+        if not vpath.exists():
+            print(f"Voice reference not found: {vpath}", file=sys.stderr)
+            return 1
+        print(f"Uploading voice reference: {vpath}")
+        try:
+            uploaded_voice_ref = upload_file(broker_url, vpath)
+            print(f"Uploaded as: {uploaded_voice_ref}")
+        except Exception as exc:
+            print(f"Error uploading voice reference: {exc}", file=sys.stderr)
+            return 1
+
     mode = f"ACE Step 1.5 ({args.quality})"
     if uploaded_reference:
         mode += " + reference"
@@ -866,7 +959,11 @@ def main() -> int:
             steps=steps,
             cfg=args.cfg,
             quality=args.quality,
+            ref_mode=args.ref_mode,
+            remix_strength=args.remix_strength,
+            cover_noise_strength=args.cover_noise,
             reference_audio=uploaded_reference,
+            voice_reference=uploaded_voice_ref,
             output_format=args.format,
         )
         if err:
@@ -899,7 +996,11 @@ def main() -> int:
             steps=steps,
             cfg=args.cfg,
             quality=args.quality,
+            ref_mode=args.ref_mode,
+            remix_strength=args.remix_strength,
+            cover_noise_strength=args.cover_noise,
             reference_audio=uploaded_reference,
+            voice_reference=uploaded_voice_ref,
             output_format=args.format,
         )
         if err:
