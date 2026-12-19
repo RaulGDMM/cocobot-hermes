@@ -211,7 +211,8 @@ cleanup() {
   kill_stale_gateway
   echo "[OK] Hermes gateway detenido"
   if (( TAILSCALE_STARTED )); then
-    echo "[cleanup] Deteniendo Tailscale serve (Hermes WebUI)..."
+    echo "[cleanup] Deteniendo Tailscale serve (Hermes Mobile/WebUI)..."
+    tailscale serve --https=443 off 2>/dev/null || true
     tailscale serve --https=8443 off 2>/dev/null || true
     echo "[OK] Tailscale serve detenido"
   fi
@@ -262,6 +263,14 @@ case "${USE_MODEL}" in
   gemma4)          CTX_LEN=100000 ;;
   *)               CTX_LEN=131072 ;;
 esac
+# 2026-12-09 (Cocobot): hardening por perfil — el engine basalt* marca su propio ctx
+# (basalt-mxfp8 = trial 1M + KV nvfp4 vivo desde 09/12; resto basalt* = 512K int8).
+# Corre tras el case de USE_MODEL para que una invocación manual sin env no lo pise.
+case "$ACTIVE_STRATA_PROFILE" in
+  basalt-mxfp8) CTX_LEN=1048576 ;;
+  basalt-nemo)  CTX_LEN=524288 ;;   # 2026-12-18: Mistral 5 Nano (Basalt 0.9.0, max-context 512K)
+  basalt*)      CTX_LEN=524288 ;;
+esac
 HERMES_CONFIG="$HOME/.hermes/config.yaml"
 if [[ -f "$HERMES_CONFIG" ]]; then
   if (( IS_STRATA )); then
@@ -274,7 +283,9 @@ if [[ -f "$HERMES_CONFIG" ]]; then
   echo "[config] context_length actualizado a ${CTX_LEN}"
   case "${USE_MODEL}" in
     qwen38_flashnext_nvfp4)
-      if [[ "$ACTIVE_STRATA_PROFILE" == "qwen4" || "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
+      if [[ "$ACTIVE_STRATA_PROFILE" == "basalt-nemo" ]];then
+        MODEL_ALIAS="nemochonk-nano"   # 2026-12-18: Mistral 5 Nano
+      elif [[ "$ACTIVE_STRATA_PROFILE" == "qwen4" || "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
         MODEL_ALIAS="qwen4-35b"
       else
         MODEL_ALIAS="qwen3.8-flash-next-nvfp4"
@@ -290,11 +301,21 @@ if [[ -f "$HERMES_CONFIG" ]]; then
     echo "[config] model.default=${MODEL_ALIAS}"
   fi
   if [[ "${USE_MODEL}" == "qwen38_flashnext_nvfp4" ]]; then
-    TARGET_MODEL="${MODEL_ALIAS}" python3 - "$HERMES_CONFIG" <<'PY' || true
+    TARGET_MODEL="${MODEL_ALIAS}" TARGET_CTX="${CTX_LEN}" python3 - "$HERMES_CONFIG" <<'PY' || true
 import os, sys, yaml
 p = sys.argv[1]
 target = os.environ["TARGET_MODEL"]
-other = "qwen3.8-flash-next-nvfp4" if target == "qwen4-35b" else "qwen4-35b"
+# 2026-12-18 (Cocobot): todos los alias que pueden servir :8097 (antes solo el par qwen4/flash-next:
+# al volver de nemochonk-nano los auxiliares se quedaban con el nombre de Nano)
+KNOWN = {"qwen4-35b", "qwen3.8-flash-next-nvfp4", "nemochonk-nano"}
+others = KNOWN - {target}
+try:
+    target_ctx = int(os.environ.get("TARGET_CTX") or 0)
+except ValueError:
+    target_ctx = 0
+model_entry = {"supports_vision": True}
+if target_ctx > 0:
+    model_entry["context_length"] = target_ctx
 with open(p, encoding="utf-8") as f:
     raw = f.read()
 data = yaml.safe_load(raw) or {}
@@ -309,16 +330,20 @@ for cp in (data.get("custom_providers") or []):
             cp["models"] = {target: {}}
             changed = True
 prov_strata = (data.get("providers") or {}).get("strata")
-if isinstance(prov_strata, dict) and prov_strata.get("models") != {target: {"supports_vision": True}}:
-    prov_strata["models"] = {target: {"supports_vision": True}}
+if isinstance(prov_strata, dict) and prov_strata.get("models") != {target: model_entry}:
+    prov_strata["models"] = {target: model_entry}
     changed = True
 for sec_name in ("auxiliary", "auxiliary_models"):
     sec = data.get(sec_name)
     if isinstance(sec, dict):
         for k, v in sec.items():
-            if isinstance(v, dict) and v.get("provider") == "custom:strata" and v.get("model") == other:
+            if isinstance(v, dict) and v.get("provider") == "custom:strata" and v.get("model") in others:
                 v["model"] = target
                 changed = True
+deleg = data.get("delegation")
+if isinstance(deleg, dict) and deleg.get("provider") == "custom:strata" and deleg.get("model") in others:
+    deleg["model"] = target
+    changed = True
 if changed:
     with open(p, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
@@ -372,13 +397,17 @@ clear_stale_gateway_lock
 
 echo ""
 
-# ---- Tailscale: expose Open WebUI via secure mesh ----
+# ---- Tailscale: ruta de la app Hermes Mobile (443 -> webapp del gateway :9120) ----
+# Arreglado 2026-12-17: la app móvil conecta por https://desktop-gds672i.tail3b193a.ts.net
+# (443, solo tailnet) -> webapp del gateway :9120. La versión anterior solo montaba la
+# ruta legacy :8443 -> :8787 y dejaba 443 con el funnel público de Home Assistant :8123
+# (puerto muerto) -> la app respondía 502 tras cada reinicio del launcher.
 start_tailscale() {
-  echo "[tailscale] Iniciando Tailscale (acceso remoto a Hermes WebUI)..."
+  echo "[tailscale] Iniciando Tailscale (app Hermes Mobile + WebUI)..."
+  local i ts_ip
 
   # Check if tailscaled is already running
   if tailscale status >/dev/null 2>&1; then
-    local ts_ip
     ts_ip="$(tailscale ip -4 2>/dev/null || echo '?')"
     echo "[OK] Tailscale ya conectado (IP: ${ts_ip})"
   else
@@ -392,7 +421,6 @@ start_tailscale() {
     disown
 
     # Wait for daemon
-    local i
     for (( i=0; i<15; i++ )); do
       if tailscale status >/dev/null 2>&1; then break; fi
       sleep 1
@@ -404,19 +432,41 @@ start_tailscale() {
     fi
 
     sudo tailscale up 2>&1 | while IFS= read -r line; do echo "  ${line}"; done
-    local ts_ip
     ts_ip="$(tailscale ip -4 2>/dev/null || echo '?')"
     echo "[OK] Tailscale conectado (IP: ${ts_ip})"
   fi
 
-  # Expose Hermes WebUI (HTTPS, only within tailnet — not public Funnel)
-  tailscale serve --bg --https=8443 http://127.0.0.1:8787 2>&1 | sed 's/^/  /'
+  # Esperar a que el nodo tenga IP de tailnet: a primer arranque `tailscale up`
+  # puede devolverse antes de que el nodo esté registrado, y los handlers de
+  # serve aplicados en esa ventana fallan en silencio (la app daría 502).
+  for (( i=0; i<30; i++ )); do
+    if [[ -n "$(tailscale ip -4 2>/dev/null)" ]]; then break; fi
+    sleep 1
+  done
+  if [[ -z "$(tailscale ip -4 2>/dev/null)" ]]; then
+    echo "[!] Sin IP de tailnet — se omite la config de serve (la app móvil no conectará)"
+    return
+  fi
+
+  # Quitar Funnel público: la app solo necesita acceso tailnet; un 443 público
+  # exponiendo el agente no se desea. Limpia además handlers funnel obsoletos
+  # de versiones antiguas del script (p.ej. Home Assistant :8123).
+  tailscale funnel reset >/dev/null 2>&1 || true
+
+  # Ruta raíz de la app Hermes Mobile: 443 (solo tailnet) -> webapp :9120.
+  # El gateway enlaza :9120 justo después de esta función; hasta entonces la
+  # URL responde 502 (normal durante el arranque).
+  tailscale serve --bg --https=443 http://127.0.0.1:9120 2>&1 | sed 's/^/  /' || true
+  # Ruta legacy Open WebUI (solo responde si start-hermes-webui.sh corre en :8787)
+  tailscale serve --bg --https=8443 http://127.0.0.1:8787 2>&1 | sed 's/^/  /' || true
   TAILSCALE_STARTED=1
 
-  # Keep existing Funnel for Home Assistant
-  tailscale funnel --bg 8123 >/dev/null 2>&1 || true
-
-  echo "[OK] Hermes WebUI accesible en: https://desktop-gds672i.tail3b193a.ts.net:8443/"
+  # Verificar que la config quedó aplicada (check estático, no necesita el gateway)
+  if tailscale serve status --json 2>/dev/null | grep -q '127.0.0.1:9120'; then
+    echo "[OK] Hermes Mobile: https://desktop-gds672i.tail3b193a.ts.net/ -> 127.0.0.1:9120 (solo tailnet)"
+  else
+    echo "[!] Aviso: el handler 443 no apunta a :9120 — revisar con 'tailscale serve status --json'"
+  fi
   echo ""
 }
 

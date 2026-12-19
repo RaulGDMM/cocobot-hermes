@@ -3,7 +3,7 @@
 #   .\start-hermes.ps1            -> arranca todo (llama-server + gateway + broker + ...)
 #   .\start-hermes.ps1 -LlamaOnly -> SOLO llama-server con el perfil seleccionado
 #   .\start-hermes.ps1 -Model qwen38_27b_unsloth_q6k_mtp -> usa ese modelo en este arranque (no modifica el default)
-param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored','basalt','basalt-mxfp8','basalt-uncensored','basalt-mxfp8-uncensored','qwen4')][string]$StrataProfile)
+param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored','basalt','basalt-mxfp8','basalt-uncensored','basalt-mxfp8-uncensored','basalt-nemo','qwen4')][string]$StrataProfile)
 #   .\start-hermes.ps1 -StrataProfile uncensored -> fija y persiste el perfil de Strata (normal = sin control vector, por defecto)
 
 # ---- CONFIGURACION ----
@@ -38,8 +38,7 @@ $useOpenWebUI = $false
 # Poner $true para volver a activarlo. Libera RAM al arranque para el budget de Strata.
 $useHermesWebUI = $false
 
-# Hermes Desktop backend: hermes serve en WSL, consumido por la app nativa Windows
-$hermesDesktopPort = 9119
+# Hermes Desktop usa el Webapp del gateway WSL (puerto 9120)
 
 # Whisper + Wyoming bridges (Home Assistant): $true para arrancar whisper-server y bridges STT/TTS
 # Discord y Telegram usan el STT interno de Hermes, no necesitan esto.
@@ -78,7 +77,9 @@ Write-Host "========================================" -ForegroundColor Magenta
 $bannerTitle = if ($LlamaOnly) { "  Solo llama-server" } else { "  Hermes Agent Startup Script" }
 Write-Host $bannerTitle -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
-if ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("qwen4","basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) {
+if ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -eq "basalt-nemo") {
+    Write-Host "  Modelo: nemochonk-nano (Mistral 5 Nano, perfil :8097 = basalt-nemo)" -ForegroundColor Gray
+} elseif ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("qwen4","basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) {
     Write-Host "  Modelo: qwen4-35b (perfil :8097 = $activeStrataProfile)" -ForegroundColor Gray
 } else {
     Write-Host "  Modelo: $useModel" -ForegroundColor Gray
@@ -351,7 +352,12 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
     $modelSize     = "18.1 GiB NVFP4 con drafter injertado, KV hq-e8-2b (9,2 KB/tok), ctx nativo 262144 sin YaRN, :8097"
     $ctxSize       = "262144"
 } elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
-    if ($activeStrataProfile -in @("basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) {
+    if ($activeStrataProfile -eq "basalt-nemo") {
+        # 2026-12-18 (Cocobot): Mistral 5 Nano via Basalt 0.9.0 (config basalt-nemo\basalt_config-nemo.json)
+        $modelLabel    = "Mistral 5 Nano 95B-A7B MXFP4 + MTP (Basalt :8097)"
+        $modelSize     = "~18 GiB VRAM (150 expertos/capa) + ~33 GiB RAM fijada, KV fp8, vision GPU, ctx 512K"
+        $ctxSize       = "524288"
+    } elseif ($activeStrataProfile -in @("basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) {
         # 2026-12-08 (Cocobot): el banner lee el drafter real de basalt_config.json (engine.drafter); sin key = default del motor (dflash2)
         $basaltCfgName = if ($activeStrataProfile -eq "basalt-mxfp8") { "basalt_config-mxfp8.json" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "basalt_config-mxfp8-uncensored.json" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "basalt_config-uncensored.json" } else { "basalt_config.json" }
         $basaltCfgFile = Join-Path $openclawRoot "basalt\$basaltCfgName"
@@ -362,8 +368,8 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
         } catch { }
         $basaltDrafterNice = switch ($basaltDrafter.ToLowerInvariant()) { "mtp" { "MTP" } "dflash2" { "DFlash2" } default { $basaltDrafter } }
         $modelLabel    = if ($activeStrataProfile -eq "basalt-mxfp8") { "Qwen4-35B-A3B MXFP8 + $basaltDrafterNice (Basalt :8097)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Qwen4-35B-A3B MXFP8 uncensored (vector) + $basaltDrafterNice (Basalt :8097)" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Qwen4-35B-A3B NVFP4 uncensored (vector) + $basaltDrafterNice (Basalt :8097)" } else { "Qwen4-35B-A3B NVFP4 + $basaltDrafterNice (Basalt :8097)" }
-        $modelSize     = if ($activeStrataProfile -eq "basalt-mxfp8") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" } else { "18.9 GiB CUDA + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" }
-        $ctxSize       = "524288"
+        $modelSize     = if ($activeStrataProfile -eq "basalt-mxfp8") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV nvfp4, vision GPU, ctx 1M (trial 09/12)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" } else { "18.9 GiB CUDA + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" }
+        $ctxSize       = if ($activeStrataProfile -eq "basalt-mxfp8") { "1048576" } else { "524288" }
     } elseif ($activeStrataProfile -eq "qwen4") {
         $modelLabel    = "Qwen4-35B-A3B UD-Q4_K_XL (llama.cpp :8097)"
         $modelSize     = "35B MoE (3B activos), UD-Q4_K_XL, vision+thinking, KV Q8_0/Q5_1 + draft MTP, ctx 262K"
@@ -567,8 +573,8 @@ elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
         Write-Host "[!] No se encuentra STRATA_API_KEY en $strataStartScript" -ForegroundColor Red
     }
     else {
-        $strataLogFile = if ($activeStrataProfile -in @("basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } elseif ($activeStrataProfile -eq "qwen4") { Join-Path $openclawRoot "models\qwen4-35b-a3b\llama-server.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
-        $engineTitle8097 = if ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored)" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored)" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4)" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp)" } else { "Strata" }
+        $strataLogFile = if ($activeStrataProfile -eq "basalt-nemo") { Join-Path $openclawRoot "basalt-nemo\serve.log" } elseif ($activeStrataProfile -in @("basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } elseif ($activeStrataProfile -eq "qwen4") { Join-Path $openclawRoot "models\qwen4-35b-a3b\llama-server.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
+        $engineTitle8097 = if ($activeStrataProfile -eq "basalt-nemo") { "Basalt (Mistral 5 Nano)" } elseif ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored)" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored)" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4)" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp)" } else { "Strata" }
         # El gateway WSL llega a Strata por la IP del host: necesita regla de entrada como la de :30000
         if (-not (Get-NetFirewallRule -DisplayName "Strata Server" -ErrorAction SilentlyContinue)) {
             Write-Host "  Creando regla de firewall para :$strataPort (acceso desde WSL)..." -ForegroundColor DarkCyan
@@ -830,7 +836,7 @@ if ($LlamaOnly) {
                 $models = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/v1/models" -Method Get -TimeoutSec 10
             }
             $runningIds = @($models.data | ForEach-Object { @($_.id); @($_.aliases) } | Where-Object { $_ })
-            $expectedAlias8097 = if ($activeStrataProfile -in @("qwen4","basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
+            $expectedAlias8097 = if ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("qwen4","basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
             $mismatch = -not ($useModel -in $runningIds -or (($isStrata -or $isIgnis) -and ($expectedAlias8097 -in $runningIds -or "qwen3.8-flash-next-nvfp4" -in $runningIds)))
         } catch {
             Write-Host "  [!] No se pudo consultar /v1/models para verificar el perfil" -ForegroundColor Yellow
@@ -937,42 +943,15 @@ if ($useWTTabs) {
     $wslDir = "/mnt/$driveLetter" + ($PSScriptRoot.Substring(2) -replace '\\','/')
     Write-Host "  Lanzando Hermes gateway en pestana WSL..." -ForegroundColor DarkCyan
     $browserFlag = if ($useBrowserTool) { 'on' } else { 'off' }
-    # 2026-10-10: Tailscale SIEMPRE on: el backend de Hermes Desktop (:9119) se usa
-    # desde el Mac en otra red via tailnet, aunque el WebUI este desactivado.
+    # Tailscale SIEMPRE on: el Webapp de Hermes Desktop se usa desde Mac/móvil
+    # mediante Tailscale Serve (443 -> 9120), aunque el WebUI esté desactivado.
     $tailscaleFlag = 'on'
     wt.exe -w 0 new-tab --title "Hermes Gateway (WSL)" -- wsl.exe -d Ubuntu -- bash -lc "cd '$wslDir' && USE_MODEL='$useModel' USE_BROWSER_TOOL='$browserFlag' USE_TAILSCALE='$tailscaleFlag' ./start-hermes-wsl.sh"
     Write-Host "[OK] Hermes gateway lanzado en pestana WSL" -ForegroundColor Green
 
-    # Hermes Desktop backend: pestana propia con su propio ciclo de reinicio
-    # (independiente del gateway; el update de la app Desktop puede matar este
-    # proceso sin tocar el gateway, y viceversa).
-    Write-Host "  Lanzando Hermes Desktop backend en pestana WSL..." -ForegroundColor DarkCyan
-    wt.exe -w 0 new-tab --title "Hermes Desktop Backend (WSL)" -- wsl.exe -d Ubuntu -- bash -lc "cd '$wslDir' && DESKTOP_SERVE_PORT='$hermesDesktopPort' ./start-hermes-desktop-backend.sh"
-    Write-Host "[OK] Hermes Desktop backend lanzado en pestana WSL" -ForegroundColor Green
+    # El backend legacy de Hermes Desktop (puerto 9119) no se lanza:
+    # Windows, Mac y móvil usan el Webapp del gateway en el puerto 9120.
 
-    # Port proxy para Hermes Desktop (Windows app -> WSL hermes serve)
-    $wslIp = (wsl.exe -d Ubuntu -- hostname -I).Trim().Split()[0]
-    if ($wslIp) {
-        Write-Host "  Configurando port proxy Hermes Desktop (WSL2 IP: $wslIp)..." -ForegroundColor DarkCyan
-        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        $netshSetup = @"
-netsh interface portproxy delete v4tov4 listenport=$hermesDesktopPort listenaddress=0.0.0.0 2>`$null
-netsh interface portproxy add v4tov4 listenport=$hermesDesktopPort listenaddress=0.0.0.0 connectport=$hermesDesktopPort connectaddress=$wslIp
-`$fw = netsh advfirewall firewall show rule name="Hermes Desktop Backend" 2>`$null
-if (`$fw -notmatch 'Hermes Desktop Backend') { netsh advfirewall firewall add rule name="Hermes Desktop Backend" dir=in action=allow protocol=tcp localport=$hermesDesktopPort }
-"@
-        if ($isAdmin) {
-            Invoke-Expression $netshSetup
-        } else {
-            $tmpScript = Join-Path ([System.IO.Path]::GetTempPath()) "hermes-desktop-portproxy-setup.ps1"
-            $netshSetup | Set-Content $tmpScript -Encoding UTF8
-            Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$tmpScript`"" -WindowStyle Hidden -Wait
-            try { Remove-Item $tmpScript -Force } catch {}
-        }
-        Write-Host "  [OK] Hermes Desktop backend accesible en http://localhost:$hermesDesktopPort" -ForegroundColor Green
-    } else {
-        Write-Host "  [!] No se pudo obtener la IP de WSL2, Hermes Desktop no tendra port proxy" -ForegroundColor Yellow
-    }
 
     # Chat tab: opens hermes TUI after llama-server is ready
     # Desactivado: no se usa. Descomentar estas 3 lineas para reactivarlo.
@@ -1273,14 +1252,14 @@ if ($useOpenWebUI) {
             $owuiEnv = @{
                 DATA_DIR                       = "E:\Workspace\open-webui\data"
                 OPENAI_API_BASE_URL            = "http://localhost:8642/v1"
-                OPENAI_API_KEY                 = "hermes-owui-a7f3c9e2b1d4"
+                OPENAI_API_KEY                 = "your_openai_api_key_here"
                 WEBUI_AUTH                     = "true"
                 PORT                           = "$openWebuiPort"
                 HF_HUB_OFFLINE                 = "1"
                 HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
                 AUDIO_STT_ENGINE               = "openai"
                 AUDIO_STT_OPENAI_API_BASE_URL  = "http://localhost:8787/v1"
-                AUDIO_STT_OPENAI_API_KEY       = "not-needed"
+                AUDIO_STT_OPENAI_API_KEY       = "your_audio_stt_openai_api_key_here"
                 AUDIO_STT_MODEL                = "whisper-1"
             }
             if ($useWTTabs) {
@@ -1364,7 +1343,7 @@ Write-Host ""
 Write-Host "=========================================" -ForegroundColor Magenta
 Write-Host "  Todos los servicios lanzados" -ForegroundColor Green
 Write-Host "  Hermes gateway corriendo en pestana WSL" -ForegroundColor Gray
-Write-Host "  Hermes Desktop backend: http://localhost:$hermesDesktopPort" -ForegroundColor Gray
+Write-Host "  Hermes Desktop Webapp: http://localhost:9120" -ForegroundColor Gray
 if ($useModel -eq "qwen38_flashnext_nvfp4") {
     $summaryLabel8097 = if ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8) API" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored) API" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored) API" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4) API" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp) API" } else { "Strata API" }
     Write-Host "  ${summaryLabel8097}: http://localhost:8097/v1  ($modelLabel)" -ForegroundColor Gray

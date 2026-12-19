@@ -453,7 +453,7 @@ class BrokerState:
     def _strata_process_exists(self) -> bool:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @('strata.exe','strata-vision.exe','basalt.exe','basalt-vision.exe','llama-server.exe')) -or ($_.Name -in @('python.exe','pythonw.exe') -and ($_.CommandLine -like '*serve.server*--engine strata*' -or $_.CommandLine -like '*serve.server*--engine-bin*basalt.exe*')) } | Where-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $p -and $p.Threads.Count -gt 0 } | Measure-Object | Select-Object -ExpandProperty Count"],
+             "Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @('strata.exe','strata-vision.exe','strata-nemochonk.exe','basalt.exe','basalt-vision.exe','llama-server.exe')) -or ($_.Name -in @('python.exe','pythonw.exe') -and ($_.CommandLine -like '*serve.server*--engine strata*' -or $_.CommandLine -like '*serve.server*--engine-bin*basalt.exe*')) } | Where-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $p -and $p.Threads.Count -gt 0 } | Measure-Object | Select-Object -ExpandProperty Count"],
             capture_output=True, text=True, creationflags=CREATE_NO_WINDOW, check=False,
         )
         try:
@@ -467,7 +467,7 @@ class BrokerState:
             ["powershell", "-NoProfile", "-Command",
              "Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*serve.server*--engine strata*' -and $_.CommandLine -like '*--port "
              + str(self.config.llama_port)
-             + "*') -or ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*serve.server*--engine-bin*basalt.exe*') -or ($_.Name -in @('strata.exe','strata-vision.exe','basalt.exe','basalt-vision.exe','llama-server.exe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+             + "*') -or ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*serve.server*--engine-bin*basalt.exe*') -or ($_.Name -in @('strata.exe','strata-vision.exe','strata-nemochonk.exe','basalt.exe','basalt-vision.exe','llama-server.exe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
             capture_output=True, text=True, creationflags=CREATE_NO_WINDOW, check=False,
         )
         deadline = time.time() + 30
