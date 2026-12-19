@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # switch-and-watch.sh <normal|uncensored|basalt|basalt-mxfp8|basalt-uncensored|basalt-mxfp8-uncensored> [sleep_s=30]
 # Conmuta de perfil COMPLETA sin cortar el turno, con broker auto-servicio (v3, 16/11/2026):
-#   0) duerme (el turno cierra antes de tocar nada)
+#   0) espera DINÁMICA de inactividad (LLM + broker + ComfyUI) o sleep fijo como fallback
 #   1) asegura el broker: UNICA fuente de verdad = GET /health al broker EN 127.0.0.1 con
 #      curl.exe de Windows. RC=0 vivo; RC=7 (connection refused, loopback) = muerto seguro ->
 #      schtasks /Run y espera <=300s; RC ambiguo (22/28) = no lanzar 2a instancia, solo esperar.
@@ -17,6 +17,8 @@
 # (pareja legitima). (b) la tarea "Cocobot ComfyUI Broker" queda en 'Listo' incluso con el
 # broker vivo (lanza consola separada y termina) -> NUNCA usar su Estado como sena de vida.
 # Sin claves inline (el broker no pide auth; el hook de secrets romperia el parse).
+# IDLE_WAIT=auto (dinámico con fallback fijo si no hay endpoints), dynamic (estricto),
+# fixed (sleep_s anterior) u off. IDLE_QUIET=5, IDLE_TIMEOUT=600, IDLE_INTERVAL=1.
 set -u
 PROFILE="${1:-}"; SLEEP_S="${2:-30}"
 case "$PROFILE" in normal|uncensored|basalt|basalt-mxfp8|basalt-uncensored|basalt-mxfp8-uncensored) ;; *) echo "uso: $0 <normal|uncensored|basalt|basalt-mxfp8|basalt-uncensored|basalt-mxfp8-uncensored> [sleep_s]"; exit 2 ;; esac
@@ -52,9 +54,6 @@ probe() {  # sets RC_HEALTH (codigo curl del GET /health) y TASK_ESTADO (informa
 alive() { [ "$RC_HEALTH" = "0" ] && [ -s "$PUBW/cocobot-broker-h.txt" ]; }
 dead_sure() { [ "$RC_HEALTH" = "7" ] || [ "$RC_HEALTH" = "000" ]; }
 
-echo "[$(date +%T)] start; duermo ${SLEEP_S}s (el turno cierra antes del POST)"
-sleep "$SLEEP_S"
-
 # --- 1) asegurar broker ---
 probe
 echo "[$(date +%T)] broker: curl_rc=$RC_HEALTH (estado tarea: ${TASK_ESTADO:-?} — solo informativo)"
@@ -78,11 +77,49 @@ else
   fi
 fi
 
-# --- 2) escribir perfil ---
+# --- 2) espera de inactividad antes de escribir perfil o hacer POST ---
+IDLE_MODE="${IDLE_WAIT:-auto}"
+IDLE_QUIET="${IDLE_QUIET:-5}"
+IDLE_TIMEOUT="${IDLE_TIMEOUT:-600}"
+IDLE_INTERVAL="${IDLE_INTERVAL:-1}"
+ENGINE_BASE="${ENGINE_BASE:-http://172.23.176.1:8097}"
+BROKER_BASE="${BROKER_BASE:-http://127.0.0.1:8791}"
+COMFY_BASE="${COMFY_BASE:-http://127.0.0.1:8000}"
+IDLE_KEY="${IDLE_API_KEY_FILE:-/root/.hermes/secrets/strata-api-key}"
+case "$IDLE_MODE" in auto|dynamic|fixed|off) ;; *) echo "IDLE_WAIT invalido: $IDLE_MODE"; exit 2 ;; esac
+
+if [ "$IDLE_MODE" = "fixed" ]; then
+  echo "[$(date +%T)] IDLE_WAIT=fixed; sleep ${SLEEP_S}s"
+  sleep "$SLEEP_S"
+elif [ "$IDLE_MODE" = "off" ]; then
+  echo "[$(date +%T)] IDLE_WAIT=off; sin espera"
+else
+  IDLE_ARGS=(--engine-base "$ENGINE_BASE" --broker-base "$BROKER_BASE" --comfy-base "$COMFY_BASE" --broker-log "$LOG" --api-key-file "$IDLE_KEY")
+  echo "[$(date +%T)] IDLE_WAIT=$IDLE_MODE; quiet=${IDLE_QUIET}s timeout=${IDLE_TIMEOUT}s interval=${IDLE_INTERVAL}s"
+  python3 "$HERE/engine_idle_wait.py" "${IDLE_ARGS[@]}" --quiet-seconds "$IDLE_QUIET" --timeout "$IDLE_TIMEOUT" --interval "$IDLE_INTERVAL"
+  IDLE_RC=$?
+  if [ "$IDLE_RC" -eq 0 ]; then
+    echo "[$(date +%T)] inactividad confirmada; guard final antes de escribir perfil"
+    python3 "$HERE/engine_idle_wait.py" "${IDLE_ARGS[@]}" --once --quiet-seconds 0 --timeout 1 --interval 1
+    GUARD_RC=$?
+    if [ "$GUARD_RC" -ne 0 ]; then
+      echo "[$(date +%T)] FAIL: reapareció actividad o estado desconocido en el guard; perfil NO escrito"
+      echo "RESULT: IDLE_GUARD"; exit 5
+    fi
+  elif [ "$IDLE_RC" -eq 4 ] && [ "$IDLE_MODE" = "auto" ]; then
+    echo "[$(date +%T)] endpoints no soportados; fallback al sleep fijo de ${SLEEP_S}s"
+    sleep "$SLEEP_S"
+  else
+    echo "[$(date +%T)] FAIL: espera de inactividad rc=$IDLE_RC; perfil NO escrito y motor NO reiniciado"
+    echo "RESULT: IDLE_WAIT"; exit "$IDLE_RC"
+  fi
+fi
+
+# --- 3) escribir perfil ---
 if [ -s "$PF" ]; then sed -i "1s/.*/$PROFILE\r/" "$PF"; else printf '%s\r\n' "$PROFILE" > "$PF"; fi
 echo "[$(date +%T)] perfil -> $PROFILE"
 
-# --- 3) UN POST gpu-exec (arbitro anti-cascada: el log del broker) ---
+# --- 4) UN POST gpu-exec (arbitro anti-cascada: el log del broker) ---
 printf '%s' '{"command":["cmd","/c","exit","0"],"async":true,"needs_gpu":true,"timeout_seconds":60}' > "$PUBW/cocobot-gpuexec.json"
 OFF=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
 ACCEPTED=0
@@ -104,7 +141,7 @@ if [ "$ACCEPTED" -ne 1 ]; then
 fi
 echo "[$(date +%T)] gpu-exec aceptado. Vigilando relevo (offset=$OFF)..."
 
-# --- 4) vela del relevo ---
+# --- 5) vela del relevo ---
 DEADLINE=$((SECONDS + 600)); STARTED=0
 while [ $SECONDS -lt $DEADLINE ]; do
   sleep 10
@@ -118,7 +155,7 @@ while [ $SECONDS -lt $DEADLINE ]; do
   fi
 done
 
-# --- 5) veredicto ---
+# --- 6) veredicto ---
 H=$(curl -s -m 5 "$HF")
 echo "[$(date +%T)] health: ${H}"
 echo "[$(date +%T)] status final:"
