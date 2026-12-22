@@ -1,8 +1,10 @@
 # Cocobot 2026-11-09: resident-budget-gib dinamico al arrancar Basalt.
 # budget = RAM libre - 7 GiB (suelo que exige Basalt) - 2 GiB (margen de crecimiento del resto), acotado a [24,39].
 # Nunca falla el arranque: ante cualquier error deja el config como estaba.
+# 2026-12-05 (Cocobot): param -ConfigFile para el perfil basalt-uncensored (default = config censurada).
+param([string]$ConfigFile = 'E:\Workspace\Openclaw\basalt\basalt_config.json')
 $ErrorActionPreference = 'Stop'
-$cfg = 'E:\Workspace\Openclaw\basalt\basalt_config.json'
+$cfg = $ConfigFile
 $log = 'E:\Workspace\Openclaw\basalt\set-budget.log'
 try {
   $os = Get-CimInstance Win32_OperatingSystem

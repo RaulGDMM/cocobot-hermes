@@ -21,6 +21,10 @@ rem   + build.bat; con dec_moe partido desde v0.3.2, ~5 min).
 rem - Opcion 3: restaurar bin\ desde el ultimo backup.
 rem El menu consulta GitHub al abrir y compara con la version instalada
 rem   (marker basalt-release.txt si viene de archive; si no, CMakeLists).
+rem Desde 17/12/2026 la consulta la hace el helper WSL /root/.hermes/scripts/basalt-gh-latest.py
+rem   (cascada: API con token gh 5000/h, API sin token 60/h, y feed atom sin cuota
+rem   descartando las test-builds). Si GitHub no responde, el menu lo informa en vez
+rem   de anunciar novedades falsas; la opcion [1] tampoco descarga nada en ese caso.
 rem Se niega a tocar nada con basalt.exe en ejecucion (mismo motor que
 rem   sirve el perfil "basalt" via start-cocobot.cmd).
 rem Requisitos del archive (ya cumplidos en esta caja desde la build
@@ -51,7 +55,10 @@ if exist "%BASALT_DIR%\basalt-release.txt" (
 
 set "LATEST="
 set "DLURL="
-for /f "usebackq delims=" %%t in (`wsl -e python3 -c "import urllib.request,json;r=json.load(urllib.request.urlopen('https://api.github.com/repos/jesdga95/basalt/releases/latest',timeout=20));a=[x['browser_download_url'] for x in r['assets'] if x['name'].endswith('-windows-x64.zip')];print(r['tag_name']+chr(124)+(a[0] if a else ''))"`) do for /f "tokens=1,* delims=|" %%x in ("%%t") do (set "LATEST=%%x"&set "DLURL=%%y")
+set "GHERR="
+for /f "usebackq delims=" %%t in (`wsl -e python3 /root/.hermes/scripts/basalt-gh-latest.py 2^>nul`) do for /f "tokens=1,* delims=|" %%x in ("%%t") do (set "LATEST=%%x"&set "DLURL=%%y")
+if "%LATEST%"=="ERR" (set "GHERR=%DLURL%"&set "LATEST=(sin respuesta de GitHub)"&set "DLURL=")
+if not defined LATEST set "GHERR=helper WSL no disponible"
 if not defined LATEST set "LATEST=(sin respuesta de GitHub)"
 
 echo.
@@ -59,6 +66,7 @@ echo ============================================================
 echo          ACTUALIZADOR DE BASALT ^(jesdga95/basalt^)
 echo ============================================================
 echo   Version instalada:    %INSTALLED%
+if defined GHERR goto banner_nodata
 echo   Ultima release GitHub: %LATEST%
 if defined DLURL (echo   Archive Windows x64:   disponible) else (if not "%LATEST%"=="(sin respuesta de GitHub)" echo   Archive Windows x64:   NO en esta release -^> usa [2])
 if not "%INSTALLED_CMP%"=="" if /i "%LATEST%"=="%INSTALLED_CMP%" (
@@ -66,6 +74,11 @@ if not "%INSTALLED_CMP%"=="" if /i "%LATEST%"=="%INSTALLED_CMP%" (
 ) else (
     echo   ^(^>^>^> HAY NOVEDADES ^<^<^<
 )
+goto banner_fin
+:banner_nodata
+echo   Ultima release GitHub: NO CONSULTABLE -^> %GHERR%
+echo   ^(Sin comparacion posible; mira https://github.com/jesdga95/basalt/releases^)
+:banner_fin
 echo.
 echo   [1] Descargar ultimo archive ^(recomendado, ~1 min^)
 echo   [2] Actualizar por compilacion ^(git + build^)
@@ -80,6 +93,11 @@ if "%CHOICE%"=="2" goto compilar
 if not "%CHOICE%"=="1" exit /b 0
 
 rem ---------- opcion 1: archive ----------
+if defined GHERR (
+    echo GitHub no responde: %GHERR%
+    echo Nada descargado. Reintenta en unos minutos o mira las releases a mano.
+    exit /b 1
+)
 if not defined DLURL (
     echo La ultima release no trae archive Windows x64. Usa [2] ^(compilar^).
     exit /b 1
@@ -125,6 +143,12 @@ if %ERRORLEVEL% GEQ 8 (echo FALLO al volcar tools\. & exit /b 1)
 robocopy "%ROOT%\data"  "%BASALT_DIR%\data"  /MIR /NFL /NDL /NJH /NJS
 if %ERRORLEVEL% GEQ 8 (echo FALLO al volcar data\. & exit /b 1)
 if exist "%ROOT%\requirements.txt" copy /y "%ROOT%\requirements.txt" "%BASALT_DIR%\requirements.txt" >nul
+rem 0.8.0 (15/12/2026): requirements.txt desaparece. El servidor exige pyproject.toml + uv.lock en la RAIZ:
+rem   basalt serve corre doctor antes de arrancar y sin uv.lock muere con "uv.lock cannot be read: download Basalt again".
+rem   (el archive ya los trae; este .bat solo copiaba bin, serve, tools, data y requirements.txt).
+if exist "%ROOT%\pyproject.toml" copy /y "%ROOT%\pyproject.toml" "%BASALT_DIR%\pyproject.toml" >nul
+if exist "%ROOT%\uv.lock" copy /y "%ROOT%\uv.lock" "%BASALT_DIR%\uv.lock" >nul
+if exist "%BASALT_DIR%\uv.lock" (echo OK: uv.lock y pyproject.toml en la raiz.) else (echo AVISO: sin uv.lock - basalt serve NO arrancara hasta copiarlo del archive.)
 
 rem Las libs FFmpeg para video (av*.dll, sw*.dll) NO vienen en el archive
 rem y robocopy /MIR las borra de bin\: restaurarlas desde backup-bin\ si el
@@ -135,10 +159,15 @@ dir /b "%BASALT_DIR%\bin\avformat-*.dll" >nul 2>&1 || (
     xcopy /y "%BASALT_DIR%\backup-bin\sw*.dll" "%BASALT_DIR%\bin\" >nul 2>&1
 )
 dir /b "%BASALT_DIR%\bin\avformat-*.dll" >nul 2>&1 && echo OK: libs FFmpeg en bin\ - video ON al arrancar. || echo AVISO: bin\ sin libs FFmpeg - video OFF. Copia a bin\ un build shared de gyan.dev o BtbN.
+rem Preflight con basalt doctor (desde 0.8.0): driver, GPU, cuBLAS, paquetes que pina uv.lock en el Python312 del servidor,
+rem   modelo y puerto. Usa el mismo interprete que start-cocobot.cmd (--python Python312). Solo informa; no revierte nada.
+echo Comprobando con basalt doctor...
+powershell -NoProfile -Command "$py=$env:USERPROFILE+'\AppData\Local\Programs\Python\Python312\python.exe'; & '%BASALT_DIR%\bin\basalt.exe' doctor --config '%BASALT_DIR%\basalt_config-mxfp8.json' --python $py 2>&1 | ForEach-Object { '    ' + $_ }; exit $LASTEXITCODE"
+if errorlevel 1 (echo AVISO: basalt doctor detecta problemas: basalt serve NO arrancara hasta corregirlos.) else (echo OK: basalt doctor sin problemas.)
 > "%BASALT_DIR%\basalt-release.txt" echo %LATEST%
 echo.
 echo Instalado %LATEST% desde archive. basalt_config.json y models\ NO se han tocado.
-echo OJO: si las requirements de serve cambiaron, instala los nuevos paquetes en el interprete que usa el servidor.
+echo OJO: si cambian los paquetes que pina uv.lock, instalalos en el Python312 que usa el servidor (basalt doctor te dice cuales).
 goto :eof
 
 rem ---------- opcion 2: compilar ----------
