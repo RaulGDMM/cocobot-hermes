@@ -76,7 +76,7 @@ $bannerTitle = if ($LlamaOnly) { "  Solo llama-server" } else { "  Hermes Agent 
 Write-Host $bannerTitle -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
 if ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -eq "basalt-nemo") {
-    Write-Host "  Modelo: nemochonk-nano (Mistral 5 Nano, perfil :8097 = basalt-nemo)" -ForegroundColor Gray
+    Write-Host "  Modelo: nemochonk-nano (Mistral 5 Nano, perfil :8097 = basalt-nano)" -ForegroundColor Gray
 } elseif ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) {
     Write-Host "  Modelo: qwen4-35b (perfil :8097 = $activeStrataProfile)" -ForegroundColor Gray
 } else {
@@ -375,7 +375,7 @@ Stop-FireStorm
 # Suite ASUS (Armoury Crate/AI Suite sesion) + SonicStudio + SoundKeeper (10/11)
 Stop-AsusSuite
 
-Write-Host "[1/6] Comprobando llama-server ($modelLabel)..." -ForegroundColor Yellow
+Write-Host "[1/6] Comprobando servidor LLM ($modelLabel)..." -ForegroundColor Yellow
 
 $llamaRoot       = Join-Path $openclawRoot $llamaInstall.DirName
 $llamaServerExe  = Join-Path $llamaRoot "llama-server.exe"
@@ -417,7 +417,7 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
     # a cocobot.json en CADA lanzamiento (este script y el broker) -> mismos parametros siempre.
     $strataCfgDir = Split-Path $strataConfig
     $strataProfileFile = Join-Path $strataCfgDir "strata-profile.txt"
-    Write-Host "  Perfil :8097: $activeStrataProfile" -ForegroundColor DarkCyan
+    Write-Host "  Perfil :8097: $($activeStrataProfile -replace '^basalt-nemo$', 'basalt-nano')" -ForegroundColor DarkCyan
     $strataProfileConfigs = @(Get-ChildItem -Path $strataCfgDir -Filter "cocobot-*.json" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^cocobot-(normal|uncensored)\.json$' } | ForEach-Object { $_.FullName })
     foreach ($pcfg in $strataProfileConfigs) {
         $cfgJson = Get-Content $pcfg -Raw | ConvertFrom-Json
