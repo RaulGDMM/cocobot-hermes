@@ -26,7 +26,7 @@ rem   (cascada: API con token gh 5000/h, API sin token 60/h, y feed atom sin cuo
 rem   descartando las test-builds). Si GitHub no responde, el menu lo informa en vez
 rem   de anunciar novedades falsas; la opcion [1] tampoco descarga nada en ese caso.
 rem Se niega a tocar nada con basalt.exe en ejecucion (mismo motor que
-rem   sirve el perfil "basalt" via start-cocobot.cmd).
+rem   sirve el perfil "basalt-mxfp8" via start-cocobot.cmd).
 rem Requisitos del archive (ya cumplidos en esta caja desde la build
 rem   08/11): driver R580+ y CUDA 13 runtime (cudart/cuBLAS) en PATH.
 rem HERMES_UPDATER_CHOICE=1|2|3 automatiza sin preguntas (camino Cocobot).
@@ -166,7 +166,7 @@ powershell -NoProfile -Command "$py=$env:USERPROFILE+'\AppData\Local\Programs\Py
 if errorlevel 1 (echo AVISO: basalt doctor detecta problemas: basalt serve NO arrancara hasta corregirlos.) else (echo OK: basalt doctor sin problemas.)
 > "%BASALT_DIR%\basalt-release.txt" echo %LATEST%
 echo.
-echo Instalado %LATEST% desde archive. basalt_config.json y models\ NO se han tocado.
+echo Instalado %LATEST% desde archive. las configs y models\ NO se han tocado.
 echo OJO: si cambian los paquetes que pina uv.lock, instalalos en el Python312 que usa el servidor (basalt doctor te dice cuales).
 goto :eof
 

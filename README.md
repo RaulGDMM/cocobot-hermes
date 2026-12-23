@@ -6,13 +6,16 @@ This setup runs **everything locally** — no cloud APIs needed for the core LLM
 
 ## Local LLM engines (since 2026-12)
 
-The default local engine is no longer plain llama.cpp: the stack now routes through **Basalt** (Blackwell sm_120 engine) serving **Qwen4-35B-A3B NVFP4 + DFlash2** on `:8097` (OpenAI-compatible API), with per-profile fallbacks to llama.cpp (`qwen4`) and the Strata NVFP4 fork (`normal`/`uncensored`). Full setup guide, requirements, live config, verification steps and the three engine updaters:
+The local engine serves an OpenAI-compatible API on `:8097`. The active profile is stored in `strata-profile.txt`:
 
-- **Guía completa (ES):** [`llm-stack/README.md`](llm-stack/README.md)
-- **Full guide (EN):** [`llm-stack/README.en.md`](llm-stack/README.en.md)
-- Updaters: [`scripts/actualizar-basalt.bat`](scripts/actualizar-basalt.bat) · [`scripts/actualizar-strata-nvfp4.bat`](scripts/actualizar-strata-nvfp4.bat) · [`scripts/actualizar-llama-cpp.bat`](scripts/actualizar-llama-cpp.bat)
+| Profile | Model | Engine |
+|---|---|---|
+| `basalt-nemo` | Mistral 5 Nano 95B-A7B | Basalt |
+| `basalt-mxfp8` / `basalt-mxfp8-uncensored` | Qwen4-35B-A3B MXFP8 | Basalt |
+| `normal` / `uncensored` | Qwen3.8 Flash-Next NVFP4 | Strata |
+| `muse` | Muse Glimmer 30B | llama.cpp |
 
-The classic llama.cpp GGUF setup described below remains valid for other models and for the `qwen4` fallback profile.
+Updaters: [`scripts/actualizar-basalt.bat`](scripts/actualizar-basalt.bat) · [`scripts/actualizar-strata-nvfp4.bat`](scripts/actualizar-strata-nvfp4.bat) · [`scripts/actualizar-llama-cpp.bat`](scripts/actualizar-llama-cpp.bat)
 
 ## What This Does
 

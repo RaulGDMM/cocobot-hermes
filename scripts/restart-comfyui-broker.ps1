@@ -1,7 +1,7 @@
 # Reinicia SOLO el broker de ComfyUI (puerto 8791) con el mismo entorno que
 # start-hermes.ps1 en modo Strata (qwen38_flashnext_nvfp4), sin tocar gateway,
 # desktop backend ni Strata. Creado 2026-10-06.
-# Si cambias de perfil a llama-server (27B), usa start-hermes.ps1 -Model ... en su lugar.
+# Para cambiar de motor, usa -StrataProfile con uno de los perfiles válidos.
 $ErrorActionPreference = 'Stop'
 $hermesRoot   = Split-Path $PSScriptRoot -Parent
 $openclawRoot = "E:\Workspace\Openclaw"

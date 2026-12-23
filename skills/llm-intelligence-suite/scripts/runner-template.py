@@ -15,8 +15,8 @@ from datetime import datetime
 
 # ===== EDITAR ESTAS TRES LINEAS POR MODELO =====
 BASE  = "http://172.23.176.1:30000"
-MODEL = "qwen3.8-27b"                      # el nombre exacto que devuelve /v1/models
-OUT   = "/root/workspace/scripts/benchmarks/qwen38-intelligence-YYYYMMDD.json"
+MODEL = "<id-del-modelo>"                  # el nombre exacto que devuelve /v1/models
+OUT   = "/root/workspace/scripts/benchmarks/<modelo>-intelligence-YYYYMMDD.json"
 # ===============================================
 
 # Importar el motor de la suite (NO modificar el motor salvo max_tokens/datasets)

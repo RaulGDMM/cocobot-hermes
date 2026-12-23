@@ -4,7 +4,7 @@
 # Uso: detach-gateway.sh [USE_MODEL]
 set -euo pipefail
 
-MODEL="${1:-qwen38_27b_unsloth_q6k_mtp}"
+MODEL="${1:-qwen38_flashnext_nvfp4}"
 LOG="/root/.hermes/logs/wsl-launcher.log"
 SCRIPT_DIR="/mnt/e/Workspace/Hermes"
 

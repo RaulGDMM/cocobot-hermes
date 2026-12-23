@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# switch-and-watch.sh <normal|uncensored|basalt|basalt-mxfp8|basalt-uncensored|basalt-mxfp8-uncensored> [sleep_s=30]
+# switch-and-watch.sh <normal|uncensored|basalt-mxfp8|basalt-mxfp8-uncensored|basalt-nemo|muse> [sleep_s=30]
 # Conmuta de perfil COMPLETA sin cortar el turno, con broker auto-servicio (v3, 16/11/2026):
 #   0) espera DINÁMICA de inactividad (LLM + broker + ComfyUI) o sleep fijo como fallback
 #   1) asegura el broker: UNICA fuente de verdad = GET /health al broker EN 127.0.0.1 con
@@ -21,7 +21,7 @@
 # fixed (sleep_s anterior) u off. IDLE_QUIET=5, IDLE_TIMEOUT=600, IDLE_INTERVAL=1.
 set -u
 PROFILE="${1:-}"; SLEEP_S="${2:-30}"
-case "$PROFILE" in normal|uncensored|basalt|basalt-mxfp8|basalt-uncensored|basalt-mxfp8-uncensored) ;; *) echo "uso: $0 <normal|uncensored|basalt|basalt-mxfp8|basalt-uncensored|basalt-mxfp8-uncensored> [sleep_s]"; exit 2 ;; esac
+case "$PROFILE" in normal|uncensored|basalt-mxfp8|basalt-mxfp8-uncensored|basalt-nemo|muse) ;; *) echo "uso: $0 <normal|uncensored|basalt-mxfp8|basalt-mxfp8-uncensored|basalt-nemo|muse> [sleep_s]"; exit 2 ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOG=/mnt/e/Workspace/Hermes/comfyui-broker.log
 HF=http://172.23.176.1:8097/health

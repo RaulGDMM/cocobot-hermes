@@ -318,7 +318,7 @@ class BrokerConfig:
             llama_ubatch_size=env_int("OPENCLAW_LLAMA_UBATCH_SIZE", 4096),
             llama_ctx_checkpoints=env_int("OPENCLAW_LLAMA_CTX_CHECKPOINTS", 32),
             llama_slot_min_tokens=env_int("OPENCLAW_LLAMA_SLOT_MIN_TOKENS", 200),
-            llama_profile=os.environ.get("OPENCLAW_LLAMA_PROFILE", "qwen38_27b_unsloth_q6k_mtp").strip().lower(),
+            llama_profile=os.environ.get("OPENCLAW_LLAMA_PROFILE", "qwen38_flashnext_nvfp4").strip().lower(),
             llama_temp=os.environ.get("OPENCLAW_LLAMA_TEMP", "0.6"),
             llama_top_p=os.environ.get("OPENCLAW_LLAMA_TOP_P", "0.95"),
             llama_top_k=os.environ.get("OPENCLAW_LLAMA_TOP_K", "20"),
@@ -442,7 +442,7 @@ class BrokerState:
             h = request_json("GET", f"{self.config.llama_base_url}/health", timeout=3.0)
             if isinstance(h, dict) and h.get("loaded"):
                 return True
-            # Cocobot 2026-12-04: perfil "qwen4" = llama.cpp, cuyo /health no trae "loaded".
+            # Cocobot 2026-12-04: perfil "muse" = llama.cpp, cuyo /health no trae "loaded".
             # Readiness real = /v1/models con data no vacio (antes de cargar el modelo esta vacio).
             m = request_json("GET", f"{self.config.llama_base_url}/v1/models", timeout=3.0,
                              api_key=self._strata_api_key())
@@ -977,169 +977,10 @@ class BrokerState:
         if self._strata_mode:
             self._start_strata_server()
             return
-        if not self.config.llama_server_exe or not self.config.llama_server_exe.exists():
-            raise RuntimeError("llama-server executable not configured")
-        if not self.config.llama_model or not self.config.llama_model.exists():
-            raise RuntimeError("llama model path not configured")
-
-        # Ensure slot-save-path directory exists
-        self.config.llama_slot_save_path.mkdir(parents=True, exist_ok=True)
-
-        profile = self.config.llama_profile
-        if profile not in {"qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_unsloth_q6k_dflash2", "qwen38_27b_nvfp4_q8attn_mtp", "gemma4"}:
-            profile = "qwen38_27b_unsloth_q6k_mtp"
-
-        is_ik_llama = "ik_llama" in str(self.config.llama_server_exe.parent)
-
-        args = [
-            str(self.config.llama_server_exe),
-            "--model",
-            str(self.config.llama_model),
-            "--alias",
-            f"{'qwen3.8-27b' if profile.startswith('qwen38_') else 'gemma4-31b'},{profile}",
-        ]
-
-        if self.config.llama_mmproj and self.config.llama_mmproj.exists():
-            args.extend(["--mmproj", str(self.config.llama_mmproj)])
-
-        args.extend(
-            [
-                "--ctx-size",
-                str(self.config.llama_ctx_size),
-                "--slot-save-path",
-                str(self.config.llama_slot_save_path),
-                "--parallel",
-                # MTP keeps draft state per slot, breaking ik_llama's KV unification.
-                "1" if self.config.llama_mtp_enabled else str(self.config.llama_parallel),
-                "--n-gpu-layers",
-                str(self.config.llama_n_gpu_layers),
-                "--flash-attn",
-                "on",
-                "--batch-size",
-                str(self.config.llama_batch_size),
-                "--host",
-                "0.0.0.0",
-                "--port",
-                str(self.config.llama_port),
-                "--cont-batching",
-            ]
+        raise RuntimeError(
+            f"Perfil de modelo no soportado: {self.config.llama_profile}. "
+            "Usa qwen38_flashnext_nvfp4."
         )
-
-        # Keep restart args aligned with start-hermes.ps1 profile branches.
-        if profile in ("qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_unsloth_q6k_dflash2", "qwen38_27b_nvfp4_q8attn_mtp"):
-            # Qwen3.8 family: jinja, reasoning on, thinking enabled
-            args.extend(["--ubatch-size", str(self.config.llama_ubatch_size)])
-            args.extend(["--jinja", "--reasoning", "on"])
-            if profile in ("qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_unsloth_q6k_dflash2", "qwen38_27b_nvfp4_q8attn_mtp"):
-                args.append("--reasoning-preserve")
-            if self.config.llama_chat_template and self.config.llama_chat_template.exists():
-                args.extend(["--chat-template-file", str(self.config.llama_chat_template)])
-            args.extend(["--image-min-tokens", "1024"])
-            args.extend(["--image-max-tokens", "1024"])
-            if profile in ("qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_nvfp4_q8attn_mtp"):
-                # Q6_K de Qwen3.8 -> KV K q8_0 / V q5_1 (mejor recall fino).
-                args.extend(["-ctk", "q8_0", "-ctv", "q5_1"])
-            # Sampling params from env vars (set by start-hermes.ps1)
-            args.extend(["--presence-penalty", self.config.llama_presence_penalty])
-            args.extend(["--min-p", self.config.llama_min_p, "--predict", self.config.llama_predict])
-            args.extend(["--temp", self.config.llama_temp, "--top-p", self.config.llama_top_p, "--top-k", self.config.llama_top_k])
-            args.extend(["--no-prefill-assistant"])
-            if is_ik_llama:
-                # ik_llama lacks --kv-unified / --no-cache-idle-slots; checkpoint flag is renamed.
-                args.extend(["--ctx-checkpoints", str(self.config.llama_ctx_checkpoints),
-                              "--ctx-checkpoints-interval", "1024", "--cache-ram", "16384",
-                              "--no-context-shift"])
-            else:
-                if self.config.llama_mtp_enabled or profile == "qwen38_27b_unsloth_q6k_dflash2":
-                    # Mainline speculative profiles: 2k spacing retains a broader span of
-                    # long agentic histories while keeping rollback reasonably fine-grained.
-                    prompt_cache_ram = "32768"
-                    args.extend(["--kv-unified", "--ctx-checkpoints", str(self.config.llama_ctx_checkpoints),
-                                  "--checkpoint-min-step", "2048", "--cache-ram", prompt_cache_ram,
-                                  "--no-context-shift"])
-                else:
-                    args.extend(["--kv-unified", "--ctx-checkpoints", str(self.config.llama_ctx_checkpoints),
-                                  "--checkpoint-min-step", "1024", "--cache-ram", "16384",
-                                  "--no-context-shift"])
-            if profile == "qwen38_27b_unsloth_q6k_dflash2":
-                if not self.config.llama_draft_model or not self.config.llama_draft_model.exists():
-                    raise RuntimeError("DFlash2 draft model is missing; refusing to restart llama-server without speculation")
-                args.extend(["--spec-type", "draft-dflash,ngram-map-k4v"])
-                args.extend(["--spec-draft-model", str(self.config.llama_draft_model)])
-                args.extend(["--spec-draft-ngl", "all"])
-                args.extend(["--spec-draft-n-max", "5"])
-            # MTP (Multi-Token Prediction). Upstream llama.cpp uses draft-mtp;
-            # ik_llama used the older -mtp spelling.
-            if self.config.llama_mtp_enabled and profile in ("qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_nvfp4_q8attn_mtp"):
-                if is_ik_llama:
-                    args.extend(["-mtp", "--draft-max", self.config.llama_mtp_draft_n_max])
-                else:
-                    args.extend(["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", self.config.llama_mtp_draft_n_max])
-                    if self.config.llama_mtp_draft_p_min != "0":
-                        args.extend(["--spec-draft-p-min", self.config.llama_mtp_draft_p_min])
-                    args.extend(["--cache-type-k-draft", "f16", "--cache-type-v-draft", "f16"])
-                    args.extend(["--spec-default"])
-        elif profile == "gemma4":
-            args.extend(["--ubatch-size", "512", "--jinja", "-ctk", "f16", "-ctv", "f16", "--repeat-penalty", "1.1"])
-        else:
-            args.extend(["--ubatch-size", "512", "--jinja"])
-
-        if self.config.llama_log_file:
-            args.extend(["--log-file", str(self.config.llama_log_file)])
-
-        # Environment variables needed by specific profiles
-        # 2026-08-19: llama.cpp solo respeta LLAMA_ARG_CHAT_TEMPLATE_KWARGS (la variable
-        # vieja LLAMA_CHAT_TEMPLATE_KWARGS sin _ARG era ignorada -> el server quedaba en
-        # el default de la plantilla, xhigh). Se añade el flag CLI --chat-template-kwargs
-        # para que sea visible en la linea de comandos. Default qwen38: xhigh.
-        extra_env: dict[str, str] = {}
-        if profile == "qwen38_27b_unsloth_q6k_dflash2":
-            _chat_template_kwargs = '{"enable_thinking":true,"preserve_thinking":true,"reasoning_effort":"xhigh"}'
-        elif profile in ("qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_nvfp4_q8attn_mtp"):
-            _chat_template_kwargs = '{"enable_thinking":true,"preserve_thinking":true,"reasoning_effort":"xhigh"}'
-        else:
-            _chat_template_kwargs = None
-        if _chat_template_kwargs:
-            args.extend(["--chat-template-kwargs", _chat_template_kwargs])
-            extra_env["LLAMA_ARG_CHAT_TEMPLATE_KWARGS"] = _chat_template_kwargs
-
-        if _WT_EXE:
-            # Launch as a new tab in the existing Windows Terminal window.
-            # Write a .cmd script to avoid cmd /c quoting issues with special
-            # characters in env vars (e.g. JSON braces in LLAMA_CHAT_TEMPLATE_KWARGS).
-            title = f"llama-server :{self.config.llama_port}"
-            launch_script = Path(self.config.llama_server_exe).parent.parent / "llama-launch-broker.cmd"
-            lines = ["@echo off"]
-            for k, v in extra_env.items():
-                lines.append(f"set {k}={v}")
-            lines.append(subprocess.list2cmdline(args))
-            launch_script.write_text("\r\n".join(lines), encoding="ascii")
-            wt_args = [_WT_EXE, "-w", "0", "new-tab", "--title", title, "--", "cmd", "/c", f'"{launch_script}" & exit 0']
-            process = subprocess.Popen(
-                wt_args,
-                cwd=str(self.config.llama_server_exe.parent),
-                creationflags=CREATE_NO_WINDOW,
-            )
-        else:
-            env = os.environ.copy()
-            env.update(extra_env)
-            process = subprocess.Popen(
-                args,
-                cwd=str(self.config.llama_server_exe.parent),
-                env=env,
-                creationflags=CREATE_NEW_CONSOLE,
-            )
-        self._log(f"Started llama-server process (pid={process.pid}, profile={profile})")
-
-        startup_timeout = 360  # large models with big ctx can take 4-6 min
-        self._log(f"Waiting up to {startup_timeout}s for llama-server health endpoint")
-        deadline = time.time() + startup_timeout
-        while time.time() < deadline:
-            if self.llama_is_ready():
-                self._log("llama-server health endpoint is ready")
-                return
-            time.sleep(3)
-        raise RuntimeError(f"Timed out waiting for llama-server to become ready after {startup_timeout}s")
 
     def _warmup_llama_server(self) -> None:
         try:

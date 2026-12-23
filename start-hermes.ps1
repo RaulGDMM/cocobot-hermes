@@ -2,8 +2,8 @@
 # Uso:
 #   .\start-hermes.ps1            -> arranca todo (llama-server + gateway + broker + ...)
 #   .\start-hermes.ps1 -LlamaOnly -> SOLO llama-server con el perfil seleccionado
-#   .\start-hermes.ps1 -Model qwen38_27b_unsloth_q6k_mtp -> usa ese modelo en este arranque (no modifica el default)
-param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored','basalt','basalt-mxfp8','basalt-uncensored','basalt-mxfp8-uncensored','basalt-nemo','qwen4')][string]$StrataProfile)
+#   .\start-hermes.ps1 -Model qwen38_flashnext_nvfp4 -> usa ese modelo en este arranque (no modifica el default)
+param([switch]$LlamaOnly, [ValidateSet('qwen38_flashnext_nvfp4')][string]$Model, [ValidateSet('normal','uncensored','basalt-mxfp8','basalt-mxfp8-uncensored','basalt-nemo')][string]$StrataProfile)
 #   .\start-hermes.ps1 -StrataProfile uncensored -> fija y persiste el perfil de Strata (normal = sin control vector, por defecto)
 
 # ---- CONFIGURACION ----
@@ -13,15 +13,13 @@ param([switch]$LlamaOnly, [string]$Model, [ValidateSet('normal','uncensored','ba
 # MTP tampoco funciona con multimodal. Volver a ik_llama cuando ambos problemas esten resueltos.
 $useLlamaInstall = "stable"
 
-# Modelo LLM: "qwen38_27b_unsloth_q6k_mtp", "qwen38_27b_unsloth_q6k_dflash2", "qwen38_27b_nvfp4_q8attn_mtp", "gemma4", "qwen38_flashnext_nvfp4", "ignis_27b_nvfp4"
+# Modelo LLM: "qwen38_flashnext_nvfp4" (Strata/Basalt; el perfil activo se lee de strata-profile.txt)
 # 2026-08-31: DFlash2 queda como perfil experimental tras el A/B; no usar como
 # default hasta que llama.cpp resuelva la corrupción del draft KV con mtmd (#27408).
 # 2026-10-04: Strata NVFP4 (Qwen3.8-Flash-Next 125B MoE, OrcaRouter uncensored, NVFP4 4.5-bit,
 # MTP integrado, low-RAM mode 64GB RAM, vision, ctx 262K, API en :8097).
 # 2026-10-17: el pack orca fue RETIRADO y sustituido por el bundle oficial qwen-nvfp4-gptq
 # (+ control vector uncensor); los ficheros de orca se borraron. Rutas en el bloque de abajo.
-# 2026-11-13: prueba del engine ignis (Qwen3.8-27B NVFP4+DFlash2) — descartado
-# (modelo 27B menos capaz que el 177B y el spec-decode rinde mal en contexto largo).
 # 2026-11-13 (final): Strata flash-next en modo NORMAL (el quant normal se nota mas
 # inteligente que uncensored para Cocobot).
 $useModel = "qwen38_flashnext_nvfp4"
@@ -79,7 +77,7 @@ Write-Host $bannerTitle -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
 if ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -eq "basalt-nemo") {
     Write-Host "  Modelo: nemochonk-nano (Mistral 5 Nano, perfil :8097 = basalt-nemo)" -ForegroundColor Gray
-} elseif ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("qwen4","basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) {
+} elseif ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) {
     Write-Host "  Modelo: qwen4-35b (perfil :8097 = $activeStrataProfile)" -ForegroundColor Gray
 } else {
     Write-Host "  Modelo: $useModel" -ForegroundColor Gray
@@ -125,7 +123,7 @@ function Invoke-LlamaWarmup {
         if (-not $modelId) { $modelId = ($models.data | Where-Object { $_.id -ne "default" } | Select-Object -First 1).id }
         if (-not $modelId) { $modelId = $models.data[0].id }
     } catch {
-        $modelId = if ($useModel -eq "gemma4") { "gemma4-31b" } else { "qwen3.8-27b" }
+        $modelId = if ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
     }
     Write-Host "  Modelo: $modelId" -ForegroundColor Gray
     $warmupBody = @{
@@ -321,45 +319,15 @@ Write-Host "[0] Tailscale: se arrancara en la pestana WSL del gateway" -Foregrou
 Write-Host ""
 
 # 1. Comprobar y arrancar llama-server
-if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
-
-    $modelLabel    = "Qwen3.8-27B Unsloth Q6_K MTP"
-    $modelSize     = "20.4 GiB (UD-Q6_K, Dynamic 3.0), MTP integrado, vision+thinking medium, KV K Q8_0 / V Q5_1 + draft KV F16, ctx 140k"
-    $ctxSize       = "140000"
-} elseif ($useModel -eq "qwen38_27b_unsloth_q6k_dflash2") {
-    # A/B vs MTP: mismo target, drafter DFlash2 externo (incoai Q4_K_M).
-    # load_mtp=false (no hay draft-mtp en spec-type) -> la capa MTP blk.64 entera
-    # se marca TENSOR_SKIP y NO se asigna memoria: ~400 MiB liberados vs MTP.
-    # La primera carga a 140k revelo dos cosas: faltaba aplicar q8_0/q5_1 en la
-    # rama DFlash2 y WDDM llego a usar 4.1 GiB de RAM compartida. Con el KV ya
-    # cuantizado, 140k quedo justo (31.3/32.6 GiB tras uso real) -> 130k para
-    # dejar ~1.5 GiB de margen para buffers transitorios y cuadros CUDA.
-    # Draft KV DFlash2 = ventana fija 2048 (~200 MiB), no escala con ctx.
-    $modelLabel    = "Qwen3.8-27B Unsloth Q6_K + DFlash2 Q4_K_M"
-    $modelSize     = "20.4 GiB target + 1.1 GiB drafter, vision+thinking medium, KV K Q8_0 / V Q5_1, ctx 130k"
-    $ctxSize       = "130000"
-} elseif ($useModel -eq "qwen38_27b_nvfp4_q8attn_mtp") {
-    $modelLabel    = "Qwen3.8-27B NVFP4-MTP-Q8attn (utautako)"
-    $modelSize     = "17.8 GiB, MTP integrado, FFN NVFP4 + atencion/DeltaNet Q8_0, vision+thinking medium, KV K Q8_0 / V Q5_1 + draft KV F16, ctx 230k (margen VRAM)"
-    $ctxSize       = "230000"
-} elseif ($useModel -eq "gemma4") {
-    $modelLabel    = "Gemma 4 31B-it UD-Q4_K_XL"
-    $modelSize     = "17.5 GB, vision+thinking"
-    $ctxSize       = "100000"
-} elseif ($useModel -eq "ignis_27b_nvfp4") {
-    # Engine ignis (gpillon) 0.10.0: specialize en Qwen3.8; NVFP4 + DFlash2 + KV hq-e8-2b
-    $modelLabel    = "Qwen3.8-27B NVFP4 full + DFlash2 (ignis)"
-    $modelSize     = "18.1 GiB NVFP4 con drafter injertado, KV hq-e8-2b (9,2 KB/tok), ctx nativo 262144 sin YaRN, :8097"
-    $ctxSize       = "262144"
-} elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
+if ($useModel -eq "qwen38_flashnext_nvfp4") {
     if ($activeStrataProfile -eq "basalt-nemo") {
         # 2026-12-18 (Cocobot): Mistral 5 Nano via Basalt 0.9.0 (config basalt-nemo\basalt_config-nemo.json)
         $modelLabel    = "Mistral 5 Nano 95B-A7B MXFP4 + MTP (Basalt :8097)"
         $modelSize     = "~18 GiB VRAM (150 expertos/capa) + ~33 GiB RAM fijada, KV fp8, vision GPU, ctx 512K"
         $ctxSize       = "524288"
-    } elseif ($activeStrataProfile -in @("basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) {
+    } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) {
         # 2026-12-08 (Cocobot): el banner lee el drafter real de basalt_config.json (engine.drafter); sin key = default del motor (dflash2)
-        $basaltCfgName = if ($activeStrataProfile -eq "basalt-mxfp8") { "basalt_config-mxfp8.json" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "basalt_config-mxfp8-uncensored.json" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "basalt_config-uncensored.json" } else { "basalt_config.json" }
+        $basaltCfgName = if ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "basalt_config-mxfp8-uncensored.json" } else { "basalt_config-mxfp8.json" }
         $basaltCfgFile = Join-Path $openclawRoot "basalt\$basaltCfgName"
         $basaltDrafter = "dflash2"
         try {
@@ -367,50 +335,31 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
             if ($basaltCfg.engine.drafter) { $basaltDrafter = [string]$basaltCfg.engine.drafter }
         } catch { }
         $basaltDrafterNice = switch ($basaltDrafter.ToLowerInvariant()) { "mtp" { "MTP" } "dflash2" { "DFlash2" } default { $basaltDrafter } }
-        $modelLabel    = if ($activeStrataProfile -eq "basalt-mxfp8") { "Qwen4-35B-A3B MXFP8 + $basaltDrafterNice (Basalt :8097)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Qwen4-35B-A3B MXFP8 uncensored (vector) + $basaltDrafterNice (Basalt :8097)" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Qwen4-35B-A3B NVFP4 uncensored (vector) + $basaltDrafterNice (Basalt :8097)" } else { "Qwen4-35B-A3B NVFP4 + $basaltDrafterNice (Basalt :8097)" }
-        $modelSize     = if ($activeStrataProfile -eq "basalt-mxfp8") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV nvfp4, vision GPU, ctx 1M (trial 09/12)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" } else { "18.9 GiB CUDA + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" }
+        $modelLabel    = if ($activeStrataProfile -eq "basalt-mxfp8") { "Qwen4-35B-A3B MXFP8 + $basaltDrafterNice (Basalt :8097)" } else { "Qwen4-35B-A3B MXFP8 uncensored (vector) + $basaltDrafterNice (Basalt :8097)" }
+        $modelSize     = if ($activeStrataProfile -eq "basalt-mxfp8") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV nvfp4, vision GPU, ctx 1M (trial 09/12)" } else { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" }
         $ctxSize       = if ($activeStrataProfile -eq "basalt-mxfp8") { "1048576" } else { "524288" }
-    } elseif ($activeStrataProfile -eq "qwen4") {
-        $modelLabel    = "Qwen4-35B-A3B UD-Q4_K_XL (llama.cpp :8097)"
-        $modelSize     = "35B MoE (3B activos), UD-Q4_K_XL, vision+thinking, KV Q8_0/Q5_1 + draft MTP, ctx 262K"
-        $ctxSize       = "262144"
     } else {
         $modelLabel    = "Qwen3.8-Flash-Next NVFP4-GPTQ (Strata)"
         $modelSize     = "5.6 GB native + 65 GB experts (NVFP4-GPTQ) + 48 GB PLE + 1.2 GB embd + 0.8 GB MTP + 0.9 GB vision, uncensor por control vector, low-RAM mode, ctx 262K"
         $ctxSize       = "262144"
     }
 } else {
-    throw "Perfil de modelo desconocido: '$useModel'. Perfiles validos: qwen38_27b_unsloth_q6k_mtp, qwen38_27b_unsloth_q6k_dflash2, qwen38_27b_nvfp4_q8attn_mtp, gemma4, qwen38_flashnext_nvfp4, ignis_27b_nvfp4."
+    throw "Perfil de modelo desconocido: '$useModel'. Perfiles validos: qwen38_flashnext_nvfp4."
 }
 
-# 2026-11-13 (Cocobot): ruta del perfil ignis (independiente de $useModel)
-$ignisHome        = Join-Path $openclawRoot "ignis"
-$ignisExe         = Join-Path $ignisHome "app\ignis-v0.10.0-x86_64-pc-windows-msvc\ignis-server.exe"
-$ignisStartScript = Join-Path $ignisHome "start-ignis.cmd"
-$ignisModelFile   = Join-Path $ignisHome "models\qwen3_8_27b_nvfp4full-v2.ninfer"
-$ignisLogFile     = Join-Path $ignisHome "logs\ignis-server.log"
-$ignisPort        = 8097
-
 # Sampling params — single source of truth for both llama-server and broker restarts
-# 2026-08-15: qwen38 = 1.0 (recomendación oficial Unsloth para 3.8 thinking-only;
-# se probó 0.8 y se volvió al punto sintonizado oficial). Resto de perfiles: 0.6.
-$env:OPENCLAW_LLAMA_TEMP = if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) { "1.0" } else { "0.6" }
+# Sampling por defecto para el backend llama-server.
+$env:OPENCLAW_LLAMA_TEMP = "0.6"
 $env:OPENCLAW_LLAMA_TOP_P = "0.95"
 $env:OPENCLAW_LLAMA_TOP_K = "20"
 $env:OPENCLAW_LLAMA_MIN_P = "0"
 $env:OPENCLAW_LLAMA_PREDICT = "81920"
-if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) {
-    $env:OPENCLAW_LLAMA_PRESENCE_PENALTY = "0"
-} else {
-    $env:OPENCLAW_LLAMA_PRESENCE_PENALTY = "1.5"
-}
+$env:OPENCLAW_LLAMA_PRESENCE_PENALTY = "1.5"
 
-# MTP (Multi-Token Prediction) — upstream llama.cpp mainline uses --spec-type draft-mtp.
-# Requires a GGUF that includes MTP/NextN heads (integrados en el gguf de Qwen3.8).
-$env:OPENCLAW_LLAMA_MTP_ENABLED = if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_nvfp4_q8attn_mtp")) { "1" } else { "0" }
-# 2026-08-15: 3 (default llama.cpp) para qwen38 — con 65% acceptance y meanlen 2.5
-# el 3er token draftado casi siempre se acepta (+5-12% TG). Resto de perfiles: 2.
-$env:OPENCLAW_LLAMA_MTP_DRAFT_N_MAX = if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_nvfp4_q8attn_mtp")) { "3" } else { "2" }
+# MTP queda desactivado en el backend llama-server.
+$env:OPENCLAW_LLAMA_MTP_ENABLED = "0"
+# Draft por defecto.
+$env:OPENCLAW_LLAMA_MTP_DRAFT_N_MAX = "2"
 $env:OPENCLAW_LLAMA_MTP_DRAFT_P_MIN = "0"
 
 # Wallpaper Engine consume GPU en segundo plano y ralentiza la carga/inferencia
@@ -430,21 +379,7 @@ Write-Host "[1/6] Comprobando llama-server ($modelLabel)..." -ForegroundColor Ye
 
 $llamaRoot       = Join-Path $openclawRoot $llamaInstall.DirName
 $llamaServerExe  = Join-Path $llamaRoot "llama-server.exe"
-if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
-
-    $modelFile    = Join-Path $openclawRoot "models\qwen38-27b\Qwen3.8-27B-UD-Q6_K.gguf"
-    $mmProjFile   = Join-Path $openclawRoot "models\qwen38-27b\mmproj-BF16.gguf"
-} elseif ($useModel -eq "qwen38_27b_unsloth_q6k_dflash2") {
-    $modelFile    = Join-Path $openclawRoot "models\qwen38-27b\Qwen3.8-27B-UD-Q6_K.gguf"
-    $mmProjFile   = Join-Path $openclawRoot "models\qwen38-27b\mmproj-BF16.gguf"
-    $draftModelFile = Join-Path $openclawRoot "models\qwen38-27b\Qwen3.8-27B-DFlash2-Q4_K_M.gguf"
-} elseif ($useModel -eq "qwen38_27b_nvfp4_q8attn_mtp") {
-    $modelFile    = Join-Path $openclawRoot "models\qwen38-27b\Qwen3.8-27B-NVFP4-MTP-Q8attn.gguf"
-    $mmProjFile   = Join-Path $openclawRoot "models\qwen38-27b\mmproj-BF16.gguf"
-} elseif ($useModel -eq "gemma4") {
-    $modelFile    = Join-Path $openclawRoot "models\gemma4-31b\gemma-4-31B-it-UD-Q4_K_XL.gguf"
-    $mmProjFile   = Join-Path $openclawRoot "models\gemma4-31b\mmproj-BF16.gguf"
-} elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
+if ($useModel -eq "qwen38_flashnext_nvfp4") {
     # Strata NVFP4: no usa llama-server, usa su propio servidor en :8097
     # 2026-10-17: pack qwen-nvfp4-gptq (los ficheros de orca se eliminaron al migrar)
     $modelFile    = Join-Path $openclawRoot "strata-nvfp4\strata-nvfp4\models\qwen-nvfp4-gptq\qwen-nvfp4-gptq-dense.gguf"
@@ -494,53 +429,12 @@ if ($useModel -eq "qwen38_27b_unsloth_q6k_mtp") {
             Write-Host "  Strata sampling por defecto -> temp 1.0, top_p 0.95, top_k 20 ($(Split-Path $pcfg -Leaf))" -ForegroundColor DarkCyan
         }
     }
-} elseif ($useModel -eq "ignis_27b_nvfp4") {
-    # ignis: servidor propio en :8097 (rutas en el bloque $ignis* de arriba)
-    $modelFile    = $ignisModelFile
 } else {
-    throw "Perfil de modelo desconocido: '$useModel'."
+    throw "Perfil de modelo desconocido: '$useModel'. Perfiles validos: qwen38_flashnext_nvfp4."
 }
 $llamaPort = 30000
 
-if ($useModel -eq "ignis_27b_nvfp4") {
-    # ignis: engine propio en :8097 (igual contrato que Strata para el broker/WSL)
-    if (-not (Test-Path $ignisExe)) {
-        Write-Host "[!] No se encuentra ignis-server.exe en $ignisExe" -ForegroundColor Red
-    }
-    elseif (-not (Test-Path $ignisModelFile)) {
-        Write-Host "[!] No se encuentra el artefacto ignis en $ignisModelFile" -ForegroundColor Red
-    }
-    else {
-        # 2026-11-13: si Strata ocupa :8097, pararlo primero (si no, ignis no
-        # puede bind y Strata quedaria huérfano en el puerto).
-        $ignisProc = Get-Process -Name "ignis-server" -ErrorAction SilentlyContinue
-        if (-not $ignisProc) {
-            $strataState0 = Get-StrataState -Port $ignisPort
-            if ($strataState0 -ne "down") {
-                Write-Host "  Parando Strata (ocupa :$ignisPort)..." -ForegroundColor Yellow
-                Stop-Strata -Port $ignisPort
-            }
-        }
-        $ignisKeyFile = Join-Path $env:USERPROFILE ".hermes\secrets\strata-api-key"
-        $ignisKey = if (Test-Path $ignisKeyFile) { (Get-Content $ignisKeyFile -TotalCount 1).Trim() } else { $null }
-        if ($ignisProc) {
-            Write-Host "[OK] ignis ya esta corriendo en puerto $ignisPort" -ForegroundColor Green
-        }
-        else {
-            Write-Host "[X] ignis no esta corriendo. Iniciando... ($modelLabel)" -ForegroundColor Red
-            Write-Host "  Artefacto: $ignisModelFile" -ForegroundColor Gray
-            if ($useWTTabs) {
-                wt.exe -w 0 new-tab --title "ignis Server :$ignisPort" -- cmd /c "`"$ignisStartScript`" & exit 0"
-            }
-            else {
-                Start-Process cmd.exe -ArgumentList "/c", "`"$ignisStartScript`"" -WindowStyle Minimized
-            }
-            Write-Host "  ignis lanzado (modelo 18.1 GiB se carga en 1-3 min; log: $ignisLogFile)" -ForegroundColor Gray
-            $llamaNeedsWarmup = $true
-        }
-    }
-}
-elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
+if ($useModel -eq "qwen38_flashnext_nvfp4") {
     # Strata NVFP4: arranca su propio servidor en lugar de llama-server
     if (-not (Test-Path $strataExe)) {
         Write-Host "[!] No se encuentra strata.exe en $strataExe" -ForegroundColor Red
@@ -573,8 +467,8 @@ elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
         Write-Host "[!] No se encuentra STRATA_API_KEY en $strataStartScript" -ForegroundColor Red
     }
     else {
-        $strataLogFile = if ($activeStrataProfile -eq "basalt-nemo") { Join-Path $openclawRoot "basalt-nemo\serve.log" } elseif ($activeStrataProfile -in @("basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } elseif ($activeStrataProfile -eq "qwen4") { Join-Path $openclawRoot "models\qwen4-35b-a3b\llama-server.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
-        $engineTitle8097 = if ($activeStrataProfile -eq "basalt-nemo") { "Basalt (Mistral 5 Nano)" } elseif ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored)" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored)" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4)" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp)" } else { "Strata" }
+        $strataLogFile = if ($activeStrataProfile -eq "basalt-nemo") { Join-Path $openclawRoot "basalt-nemo\serve.log" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
+        $engineTitle8097 = if ($activeStrataProfile -eq "basalt-nemo") { "Basalt (Mistral 5 Nano)" } elseif ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored)" } else { "Strata" }
         # El gateway WSL llega a Strata por la IP del host: necesita regla de entrada como la de :30000
         if (-not (Get-NetFirewallRule -DisplayName "Strata Server" -ErrorAction SilentlyContinue)) {
             Write-Host "  Creando regla de firewall para :$strataPort (acceso desde WSL)..." -ForegroundColor DarkCyan
@@ -582,17 +476,6 @@ elseif ($useModel -eq "qwen38_flashnext_nvfp4") {
             $isAdminNow = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
             if ($isAdminNow) { Invoke-Expression $fwCmd }
             else { Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -Command $fwCmd" -WindowStyle Hidden -Wait }
-        }
-        # 2026-11-13: si ignis-server ocupa :8097, pararlo primero (si no,
-        # start-cocobot.cmd no logra bind y Strata arranca a medias).
-        $ignisProcs = Get-Process -Name "ignis-server" -ErrorAction SilentlyContinue
-        if ($ignisProcs) {
-            Write-Host "  Parando ignis-server (ocupa :$strataPort)..." -ForegroundColor Yellow
-            $ignisProcs | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
-            for ($i = 0; $i -lt 15; $i++) {
-                if (-not (Get-Process -Name "ignis-server" -ErrorAction SilentlyContinue)) { break }
-                Start-Sleep -Seconds 2
-            }
         }
         $strataState = Get-StrataState -Port $strataPort
 
@@ -642,9 +525,6 @@ elseif (-not (Test-Path $llamaServerExe)) {
 elseif (-not (Test-Path $modelFile)) {
     Write-Host "[!] No se encuentra el modelo GGUF en $modelFile" -ForegroundColor Red
 }
-elseif ($useModel -eq "qwen38_27b_unsloth_q6k_dflash2" -and -not (Test-Path $draftModelFile)) {
-    Write-Host "[!] No se encuentra el draft DFlash GGUF en $draftModelFile" -ForegroundColor Red
-}
 else {
     $llamaRunning = $false
     try { $null = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/health" -Method Get -TimeoutSec 3 -ErrorAction Stop; $llamaRunning = $true } catch {}
@@ -663,7 +543,7 @@ else {
         $llamaLaunchEnv = @{}
         $llamaArgs = @(
             "--model",               $modelFile,
-            "--alias",               $(if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) { "qwen3.8-27b,$useModel" } else { "gemma4-31b,$useModel" }),
+            "--alias",               $useModel,
             "--mmproj",              $mmProjFile,
             "--ctx-size",            $ctxSize,
             "--slot-save-path",      $slotCachePath,
@@ -675,90 +555,6 @@ else {
             "--cont-batching",
             "--log-file",            $llamaLogFile
         )
-        # Model-specific flags
-        if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) {
-            $ubatchSize = "1024"
-            $llamaArgs += @("--ubatch-size", $ubatchSize)
-            $llamaArgs += @("--jinja")
-            $llamaArgs += @("--reasoning", "on")
-            if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) { $llamaArgs += @("--reasoning-preserve") }
-            $llamaArgs += @("--image-min-tokens", "1024")
-            $llamaArgs += @("--image-max-tokens", "1024")
-            $llamaArgs += @("--presence-penalty", $env:OPENCLAW_LLAMA_PRESENCE_PENALTY)
-            $llamaArgs += @("--min-p", $env:OPENCLAW_LLAMA_MIN_P)
-            $llamaArgs += @("--predict", $env:OPENCLAW_LLAMA_PREDICT)
-            $llamaArgs += @("--temp", $env:OPENCLAW_LLAMA_TEMP, "--top-p", $env:OPENCLAW_LLAMA_TOP_P, "--top-k", $env:OPENCLAW_LLAMA_TOP_K)
-            # llama.cpp usa LLAMA_ARG_CHAT_TEMPLATE_KWARGS. No se pasa el JSON como
-            # argumento CLI porque cmd.exe consume sus comillas al lanzar la pestana.
-            # Default qwen38: xhigh (calidad prioritaria; debe coincidir con el broker).
-            $chatTemplateKwargs = '{"enable_thinking":true,"preserve_thinking":true,"reasoning_effort":"xhigh"}'
-            $env:LLAMA_ARG_CHAT_TEMPLATE_KWARGS = $chatTemplateKwargs
-            $llamaLaunchEnv["LLAMA_ARG_CHAT_TEMPLATE_KWARGS"] = $chatTemplateKwargs
-            $llamaArgs += @("--no-prefill-assistant")
-            # MTP keeps draft state per slot, breaking ik_llama's KV unification.
-            # Force parallel=1 when MTP active on ik_llama to avoid KV exhaustion.
-            $useMtp = ($env:OPENCLAW_LLAMA_MTP_ENABLED -eq "1")
-            if ($useModel -eq "qwen38_27b_unsloth_q6k_dflash2" -or $useMtp) {
-                # DFlash2/MTP mantienen estado draft por slot -> 1 slot.
-                $llamaArgs += @("--parallel", "1")
-            } else {
-                $llamaArgs += @("--parallel", "2")
-            }
-            if ($useLlamaInstall -eq "ik_llama") {
-                # ik_llama unifies KV across slots by default (n_ctx is total, not per-slot).
-                # Lacks --kv-unified / --no-cache-idle-slots; checkpoint flag is renamed.
-                $llamaArgs += @("--ctx-checkpoints", "32", "--ctx-checkpoints-interval", "1024", "--cache-ram", "16384", "--no-context-shift")
-            } elseif ($useMtp -or $useModel -eq "qwen38_27b_unsloth_q6k_dflash2") {
-                # Mainline MTP/DFlash2: keep checkpoints dense enough for rollback while
-                # retaining a broader span of long agentic histories within the 32-checkpoint limit.
-                # --cache-ram bounds the secondary prompt cache; live slot checkpoints use process RAM.
-                # --kv-unified is mainline-only and compatible with MTP (single shared KV pool).
-                $promptCacheRam = "32768"
-                $llamaArgs += @("--kv-unified", "--ctx-checkpoints", "32", "--checkpoint-min-step", "2048", "--cache-ram", $promptCacheRam, "--no-context-shift")
-            } else {
-                $llamaArgs += @("--kv-unified", "--ctx-checkpoints", "32", "--checkpoint-min-step", "1024", "--cache-ram", "16384", "--no-context-shift")
-            }
-            if ($useModel -eq "qwen38_27b_unsloth_q6k_dflash2") {
-                # DFlash2 (mainline, b10658+): drafter externo incoai Q4_K_M + ngram-map-k4v.
-                # n-max 5 (optimo medido; hard-cap 7 por block_size=8 del GGUF).
-                # Sin draft-mtp en spec-type, load_mtp=false -> la capa MTP blk.64 no
-                # se mapea en absoluto (TENSOR_SKIP en el loader): ~400 MiB vs MTP.
-                $llamaArgs += @("--spec-type", "draft-dflash,ngram-map-k4v")
-                $llamaArgs += @("--spec-draft-model", $draftModelFile)
-                $llamaArgs += @("--spec-draft-ngl", "all")
-                $llamaArgs += @("--spec-draft-n-max", "5")
-                # Mantener el mismo KV cuantizado que el perfil MTP. Este flag debe vivir
-                # aquí: la rama DFlash2 es exclusiva y no alcanza el bloque KV de MTP.
-                # Sin estos flags llama.cpp usa el KV por defecto y derrama ~4 GiB a RAM.
-                $llamaArgs += @("-ctk", "q8_0", "-ctv", "q5_1")
-                Write-Host "  DFlash2 activado (draft Q4_K_M + ngram-map-k4v, n-max 5, KV q8_0/q5_1, capa MTP no cargada)" -ForegroundColor Cyan
-            } elseif ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_nvfp4_q8attn_mtp")) {
-                # Q6_K de Qwen3.8 -> KV K q8_0 / V q5_1 (mejor recall fino).
-                $llamaArgs += @("-ctk", "q8_0", "-ctv", "q5_1")
-            }
-            # MTP (Multi-Token Prediction) — upstream llama.cpp mainline draft-mtp mode.
-            if ($env:OPENCLAW_LLAMA_MTP_ENABLED -eq "1") {
-                if ($useLlamaInstall -eq "ik_llama") {
-                    $llamaArgs += @("-mtp", "--draft-max", $env:OPENCLAW_LLAMA_MTP_DRAFT_N_MAX)
-                    Write-Host "  MTP activado (-mtp --draft-max $($env:OPENCLAW_LLAMA_MTP_DRAFT_N_MAX))" -ForegroundColor Cyan
-                } else {
-                    $llamaArgs += @("--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", $env:OPENCLAW_LLAMA_MTP_DRAFT_N_MAX)
-                    if ($env:OPENCLAW_LLAMA_MTP_DRAFT_P_MIN -ne "0") {
-                        $llamaArgs += @("--spec-draft-p-min", $env:OPENCLAW_LLAMA_MTP_DRAFT_P_MIN)
-                    }
-                    $llamaArgs += @("--cache-type-k-draft", "f16", "--cache-type-v-draft", "f16")
-                    $llamaArgs += @("--spec-default")
-                    Write-Host "  MTP + ngram-mod activados (--spec-type draft-mtp,ngram-mod --spec-draft-n-max $($env:OPENCLAW_LLAMA_MTP_DRAFT_N_MAX), p-min $($env:OPENCLAW_LLAMA_MTP_DRAFT_P_MIN), draft KV F16 + --spec-default)" -ForegroundColor Cyan
-                }
-            }
-        }
-        if ($useModel -eq "gemma4") {
-            $llamaArgs += @("--ubatch-size", "512")
-            $llamaArgs += @("--jinja")
-            $llamaArgs += @("-ctk", "f16", "-ctv", "f16", "--repeat-penalty", "1.1")
-            $llamaArgs += @("--no-mmap")
-            $llamaArgs += @("--ctx-checkpoints", "8")
-        }
         if ($useWTTabs) {
             $llamaCmd = ((@($llamaServerExe) + $llamaArgs) | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
             $launchScript = Join-Path $openclawRoot "llama-launch.cmd"
@@ -783,9 +579,8 @@ Write-Host ""
 # WebUI, port proxies...) no se toca.
 if ($LlamaOnly) {
     $isStrata = $useModel -eq "qwen38_flashnext_nvfp4"
-    $isIgnis = $useModel -eq "ignis_27b_nvfp4"
     if ($llamaNeedsWarmup) {
-        $serverName = if ($isStrata) { "Strata" } elseif ($isIgnis) { "ignis" } else { "llama-server" }
+        $serverName = if ($isStrata) { "Strata" } else { "llama-server" }
         Write-Host "  Esperando a que $serverName cargue el modelo..." -ForegroundColor Yellow
         $maxWait = 300
         $waited = 0
@@ -796,8 +591,6 @@ if ($LlamaOnly) {
             try {
                 if ($isStrata) {
                     if ((Get-StrataState -Port $strataPort) -ne "loaded") { throw "not loaded" }
-                } elseif ($isIgnis) {
-                    $null = Invoke-RestMethod -Uri "http://localhost:${ignisPort}/v1/models" -Headers @{ Authorization = "Bearer $ignisKey" } -TimeoutSec 3 -ErrorAction Stop
                 } else {
                     $null = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/health" -Method Get -TimeoutSec 3 -ErrorAction Stop
                 }
@@ -809,14 +602,11 @@ if ($LlamaOnly) {
             }
         }
         if (-not $llamaReady) {
-            $logHint = if ($isStrata) { $strataLogFile } elseif ($isIgnis) { $ignisLogFile } else { $llamaLogFile }
+            $logHint = if ($isStrata) { $strataLogFile } else { $llamaLogFile }
             Write-Host "[!] $serverName no ha respondido en $maxWait s; revisa el log: $logHint" -ForegroundColor Yellow
         }
         elseif ($isStrata) {
             Write-Host "[OK] Strata listo (puerto $strataPort)" -ForegroundColor Green
-        }
-        elseif ($isIgnis) {
-            Write-Host "[OK] ignis listo (puerto $ignisPort)" -ForegroundColor Green
         }
         else {
             Invoke-LlamaWarmup -Port $llamaPort
@@ -830,14 +620,12 @@ if ($LlamaOnly) {
         try {
             if ($isStrata) {
                 $models = Invoke-RestMethod -Uri "http://localhost:${strataPort}/v1/models" -Headers @{ Authorization = "Bearer $strataApiKey" } -Method Get -TimeoutSec 10
-            } elseif ($isIgnis) {
-                $models = Invoke-RestMethod -Uri "http://localhost:${ignisPort}/v1/models" -Headers @{ Authorization = "Bearer $ignisKey" } -Method Get -TimeoutSec 10
             } else {
                 $models = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/v1/models" -Method Get -TimeoutSec 10
             }
             $runningIds = @($models.data | ForEach-Object { @($_.id); @($_.aliases) } | Where-Object { $_ })
-            $expectedAlias8097 = if ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("qwen4","basalt","basalt-mxfp8","basalt-uncensored","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
-            $mismatch = -not ($useModel -in $runningIds -or (($isStrata -or $isIgnis) -and ($expectedAlias8097 -in $runningIds -or "qwen3.8-flash-next-nvfp4" -in $runningIds)))
+            $expectedAlias8097 = if ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
+            $mismatch = -not ($useModel -in $runningIds -or ($isStrata -and ($expectedAlias8097 -in $runningIds -or "qwen3.8-flash-next-nvfp4" -in $runningIds)))
         } catch {
             Write-Host "  [!] No se pudo consultar /v1/models para verificar el perfil" -ForegroundColor Yellow
         }
@@ -858,12 +646,6 @@ if ($LlamaOnly) {
         Write-Host "  http://localhost:$strataPort  ($modelLabel)" -ForegroundColor Gray
         Write-Host "  API Key en ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
         Write-Host "  Para detenerlo: cierra la pestana 'Strata Server' o taskkill /F /IM strata.exe /IM strata-vision.exe" -ForegroundColor Gray
-    }
-    elseif ($isIgnis) {
-        Write-Host "  Solo ignis Server" -ForegroundColor Magenta
-        Write-Host "  http://localhost:$ignisPort  ($modelLabel)" -ForegroundColor Gray
-        Write-Host "  API Key en ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
-        Write-Host "  Para detenerlo: taskkill /F /IM ignis-server.exe" -ForegroundColor Gray
     }
     else {
         Write-Host "  Solo llama-server" -ForegroundColor Magenta
@@ -1079,21 +861,14 @@ if ($startBrokerOnBoot -and $brokerScript) {
                             if ($llamaServerExe) { $env:OPENCLAW_LLAMA_SERVER_EXE = $llamaServerExe }
                             if ($modelFile) { $env:OPENCLAW_LLAMA_MODEL = $modelFile }
                             if ($mmProjFile) { $env:OPENCLAW_LLAMA_MMPROJ = $mmProjFile }
-                            if ($draftModelFile) { $env:OPENCLAW_LLAMA_DRAFT_MODEL = $draftModelFile }
                             if ($llamaLogFile) { $env:OPENCLAW_LLAMA_LOG_FILE = $llamaLogFile }
                             $env:OPENCLAW_LLAMA_PORT = [string]$llamaPort
                             $env:OPENCLAW_LLAMA_CTX_SIZE = $ctxSize
-                            $env:OPENCLAW_LLAMA_PARALLEL = if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) { "1" } else { "2" }
+                            $env:OPENCLAW_LLAMA_PARALLEL = "2"
                             $env:OPENCLAW_LLAMA_N_GPU_LAYERS = "99"
                             $env:OPENCLAW_LLAMA_BATCH_SIZE = "2048"
                             $env:OPENCLAW_LLAMA_PROFILE = $useModel
-                            if ($useModel -in @("qwen38_27b_unsloth_q6k_mtp","qwen38_27b_unsloth_q6k_dflash2","qwen38_27b_nvfp4_q8attn_mtp")) {
-                                $env:OPENCLAW_LLAMA_UBATCH_SIZE = "1024"
-                                $env:OPENCLAW_LLAMA_CTX_CHECKPOINTS = "32"
-                                $env:OPENCLAW_LLAMA_CHAT_TEMPLATE = ""
-                            } else {
-                                $env:OPENCLAW_LLAMA_UBATCH_SIZE = "512"
-                            }
+                            $env:OPENCLAW_LLAMA_UBATCH_SIZE = "512"
                         }
 
             $brokerLauncher = Join-Path $PSHOME "powershell.exe"
@@ -1286,9 +1061,6 @@ if ($llamaNeedsWarmup) {
         # 2026-10-14: no esperar a Strata (si falla al arrancar, el resto ya esta lanzado)
         Write-Host "  Strata carga en segundo plano (sin espera). Log: $strataLogFile" -ForegroundColor Gray
     }
-    elseif ($useModel -eq "ignis_27b_nvfp4") {
-        Write-Host "  ignis carga en segundo plano (sin espera). Log: $ignisLogFile" -ForegroundColor Gray
-    }
     elseif ($false) {
         Write-Host "  Esperando a que Strata cargue el modelo..." -ForegroundColor Yellow
         $maxWait = 300
@@ -1345,12 +1117,8 @@ Write-Host "  Todos los servicios lanzados" -ForegroundColor Green
 Write-Host "  Hermes gateway corriendo en pestana WSL" -ForegroundColor Gray
 Write-Host "  Hermes Desktop Webapp: http://localhost:9120" -ForegroundColor Gray
 if ($useModel -eq "qwen38_flashnext_nvfp4") {
-    $summaryLabel8097 = if ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8) API" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored) API" } elseif ($activeStrataProfile -eq "basalt-uncensored") { "Basalt (Qwen4 uncensored) API" } elseif ($activeStrataProfile -eq "basalt") { "Basalt (Qwen4) API" } elseif ($activeStrataProfile -eq "qwen4") { "Qwen4 (llama.cpp) API" } else { "Strata API" }
+    $summaryLabel8097 = if ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8) API" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored) API" } else { "Strata API" }
     Write-Host "  ${summaryLabel8097}: http://localhost:8097/v1  ($modelLabel)" -ForegroundColor Gray
-    Write-Host "  API Key: ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
-}
-elseif ($useModel -eq "ignis_27b_nvfp4") {
-    Write-Host "  ignis API: http://localhost:$ignisPort/v1  ($modelLabel)" -ForegroundColor Gray
     Write-Host "  API Key: ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
 }
 else {
@@ -1370,9 +1138,6 @@ finally {
     Write-Host ""
     if ($useModel -eq "qwen38_flashnext_nvfp4") {
         Write-Host "[cleanup] Strata sigue corriendo (puerto 8097). Para detenerlo: taskkill /F /IM strata.exe /IM strata-vision.exe" -ForegroundColor Gray
-    }
-    elseif ($useModel -eq "ignis_27b_nvfp4") {
-        Write-Host "[cleanup] ignis sigue corriendo (puerto $ignisPort). Para detenerlo: taskkill /F /IM ignis-server.exe" -ForegroundColor Gray
     }
     else {
         Write-Host "[cleanup] llama-server sigue corriendo (puerto $llamaPort). Para detenerlo: Stop-Process -Name llama-server -Force" -ForegroundColor Gray

@@ -8,14 +8,17 @@ set -euo pipefail
 # Ensure ~/.local/bin is on PATH (uv, hermes, etc.)
 export PATH="$HOME/.local/bin:$PATH"
 
-USE_MODEL="${USE_MODEL:-qwen38_27b_unsloth_q6k_mtp}"
+USE_MODEL="${USE_MODEL:-qwen38_flashnext_nvfp4}"
+case "${USE_MODEL}" in
+  qwen38_flashnext_nvfp4) ;;
+  *) echo "[!] Modelo no soportado: ${USE_MODEL}. Usa qwen38_flashnext_nvfp4." >&2; exit 1 ;;
+esac
 USE_BROWSER_TOOL="${USE_BROWSER_TOOL:-on}"
 USE_TAILSCALE="${USE_TAILSCALE:-off}"
 
 LLAMA_PORT=30000
 IS_STRATA=0
-# ignis (start-ignis.cmd) imita a Strata: :8097, misma key y model-id
-if [[ "${USE_MODEL}" == "qwen38_flashnext_nvfp4" || "${USE_MODEL}" == "ignis_27b_nvfp4" ]]; then
+if [[ "${USE_MODEL}" == "qwen38_flashnext_nvfp4" ]]; then
   IS_STRATA=1
   LLAMA_PORT=8097
 fi
@@ -56,7 +59,7 @@ wait_for_llama_server() {
   local waited=0
   while (( waited < max_wait )); do
     if (( IS_STRATA )); then
-      # Strata responde /health aunque el motor haya muerto: exigir loaded=true; qwen4 (llama.cpp) expone /v1/models con "id"
+      # Strata responde /health aunque el motor haya muerto: exigir loaded=true; muse (llama.cpp) expone /v1/models con "id"
       if curl -sf "http://${LLAMA_HOST}:${LLAMA_PORT}/health" 2>/dev/null | grep -Eq '"loaded": ?true' \
          || curl -sf "http://${LLAMA_HOST}:${LLAMA_PORT}/v1/models" 2>/dev/null | grep -q '"id"'; then
         echo "[OK] ${name} listo"
@@ -250,8 +253,6 @@ if [[ -f "$STRATA_PROFILE_FILE" ]]; then
   ACTIVE_STRATA_PROFILE="$(head -n1 "$STRATA_PROFILE_FILE" 2>/dev/null | tr -d '\r' | xargs)"
 fi
 case "${USE_MODEL}" in
-  qwen38_27b_unsloth_q6k_mtp) CTX_LEN=140000 ;;
-  qwen38_27b_nvfp4_q8attn_mtp) CTX_LEN=230000 ;;
   qwen38_flashnext_nvfp4)
     if [[ "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
       CTX_LEN=524288
@@ -259,9 +260,7 @@ case "${USE_MODEL}" in
       CTX_LEN=262144
     fi
     ;;
-  ignis_27b_nvfp4) CTX_LEN=262144 ;;
-  gemma4)          CTX_LEN=100000 ;;
-  *)               CTX_LEN=131072 ;;
+  *) CTX_LEN=262144 ;;
 esac
 # 2026-12-09 (Cocobot): hardening por perfil — el engine basalt* marca su propio ctx
 # (basalt-mxfp8 = trial 1M + KV nvfp4 vivo desde 09/12; resto basalt* = 512K int8).
@@ -285,16 +284,13 @@ if [[ -f "$HERMES_CONFIG" ]]; then
     qwen38_flashnext_nvfp4)
       if [[ "$ACTIVE_STRATA_PROFILE" == "basalt-nemo" ]];then
         MODEL_ALIAS="nemochonk-nano"   # 2026-12-18: Mistral 5 Nano
-      elif [[ "$ACTIVE_STRATA_PROFILE" == "qwen4" || "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
+      elif [[ "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
         MODEL_ALIAS="qwen4-35b"
       else
         MODEL_ALIAS="qwen3.8-flash-next-nvfp4"
       fi
       ;;
-    ignis_27b_nvfp4)       MODEL_ALIAS="qwen3.8-flash-next-nvfp4" ;;
-    qwen38_27b_*)          MODEL_ALIAS="qwen3.8-27b" ;;
-    gemma4)                MODEL_ALIAS="gemma4-31b" ;;
-    *)                     MODEL_ALIAS="qwen3.8-27b" ;;
+    *) MODEL_ALIAS="qwen3.8-flash-next-nvfp4" ;;
   esac
   if grep -q '^model:' "$HERMES_CONFIG"; then
     sed -i "0,/^  default: .*/s//  default: ${MODEL_ALIAS}/" "$HERMES_CONFIG"
