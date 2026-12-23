@@ -1,377 +1,131 @@
 # 🥥 Cocobot-Hermes
 
-One-click startup scripts for running [Hermes Agent](https://github.com/NousResearch/hermes-agent) locally on Windows with WSL, powered by a local LLM via [llama.cpp](https://github.com/ggerganov/llama.cpp).
+**English** · [Español](README.es.md)
 
-This setup runs **everything locally** — no cloud APIs needed for the core LLM. Just a GPU, WSL, and a GGUF model.
+One-click startup for [Hermes Agent](https://github.com/NousResearch/hermes-agent) on Windows + WSL2, backed by a local LLM served on `:8097` (OpenAI-compatible API).
 
-## Local LLM engines (since 2026-12)
-
-The local engine serves an OpenAI-compatible API on `:8097`. The active profile is stored in `strata-profile.txt`:
-
-| Profile | Model | Engine |
-|---|---|---|
-| `basalt-nemo` | Mistral 5 Nano 95B-A7B | Basalt |
-| `basalt-mxfp8` / `basalt-mxfp8-uncensored` | Qwen4-35B-A3B MXFP8 | Basalt |
-| `normal` / `uncensored` | Qwen3.8 Flash-Next NVFP4 | Strata |
-| `muse` | Muse Glimmer 30B | llama.cpp |
-
-Updaters: [`scripts/actualizar-basalt.bat`](scripts/actualizar-basalt.bat) · [`scripts/actualizar-strata-nvfp4.bat`](scripts/actualizar-strata-nvfp4.bat) · [`scripts/actualizar-llama-cpp.bat`](scripts/actualizar-llama-cpp.bat)
-
-## What This Does
-
-`start-hermes.bat` launches all services in Windows Terminal tabs with a single click:
-
-| Tab | Service | Description |
-|-----|---------|-------------|
-| **Hermes Startup** | Orchestrator | Launches everything, monitors health, handles cleanup |
-| **llama-server** | LLM inference | Local GGUF model on GPU (llama.cpp) |
-| **Hermes Gateway** | Agent gateway (WSL) | Telegram, WhatsApp, cron jobs, messaging |
-| **Hermes Chat** | Chat TUI (WSL) | Interactive terminal chat interface |
-| **ComfyUI Broker** | Media generation | Image/video/music via ComfyUI (optional) |
-
-Background services (no tab): Whisper STT server, Wyoming STT/TTS bridges.
-
-## Architecture
-
-```
-Windows                              WSL (Ubuntu)
-┌─────────────────────┐             ┌──────────────────────┐
-│ llama-server :30000  │◄───────────│ Hermes Agent gateway │
-│ (GPU, GGUF model)   │            │ (Telegram, cron, etc)│
-├─────────────────────┤            ├──────────────────────┤
-│ Whisper STT :8787   │◄───────────│ Wyoming STT :10300   │
-├─────────────────────┤            │ Wyoming TTS :10200   │
-│ ComfyUI Broker :8791│◄───────────│                      │
-└─────────────────────┘            └──────────────────────┘
-```
+This is a personal setup tuned for an **RTX 5090 (32 GB VRAM) with 64 GB of RAM**. Some paths are hardcoded to `E:\Workspace`, so adapt them before reusing it.
 
 ## Requirements
 
-- **Windows 10/11** with [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) (Ubuntu)
-- **Windows Terminal** (for tabbed experience — pre-installed on Win 11)
-- **NVIDIA GPU** — see [GPU Scaling Guide](#gpu-scaling-guide) below
-- **[llama.cpp](https://github.com/ggerganov/llama.cpp)** built with CUDA — place `llama-server.exe` in `../Openclaw/llama-cpp/`
-- **A GGUF model** — recommended: [Qwen3.6-27B](https://huggingface.co/unsloth/Qwen3.6-27B-GGUF) (vision + thinking). Choose a quantization that fits your VRAM
-
-### GPU Scaling Guide
-
-The default configuration in this repo is tuned for an **RTX 5090 (32 GB VRAM)**. You will need to adjust the model quantization and context size to match your GPU:
-
-| GPU (VRAM) | Recommended Model | Quantization | Context Size | Model Size |
-|---|---|---|---|---|
-| RTX 5090 / A100 (32+ GB) | Qwen3.6-27B | UD-Q4_K_XL | 204,800 | ~17.6 GB |
-| RTX 4090 / 3090 (24 GB) | Qwen3.6-27B | Q3_K_M or IQ4_XS | 65,536 | ~12-14 GB |
-| RTX 4080 / 3080 (16 GB) | Qwen3.6-27B | IQ2_M or Q2_K | 32,768 | ~8-10 GB |
-| RTX 4070 / 3070 (12 GB) | Qwen3.6-27B | IQ2_XXS | 16,384 | ~7 GB |
-| RTX 4060 (8 GB) | Qwen3 8B | Q4_K_M | 32,768 | ~5 GB |
-
-**To adjust**, edit `start-hermes.ps1`:
-- Change `$ctxSize` to match your available VRAM after model loading
-- Point `$modelFile` to your chosen quantization GGUF
-
-Also update Hermes config to match:
-```bash
-wsl -d Ubuntu -- bash -lc "hermes config set model.context_length YOUR_CTX_SIZE"
-```
-
-> **Tip:** Larger context = more VRAM. If you run out of VRAM, reduce context size first. The model weights must fit in VRAM; context uses the remaining space.
-
-> **Tip:** Download different quantizations from [Unsloth's Qwen3.6-27B GGUF collection](https://huggingface.co/unsloth/Qwen3.6-27B-GGUF). Smaller quants trade quality for speed/VRAM.
-
-### Optional
-
-- **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — for image/video/music generation via the broker
-- **[faster-whisper](https://github.com/SYSTRAN/faster-whisper)** — for local speech-to-text
-- API keys for web search (Brave), image gen (FAL), Telegram bot, etc.
-
-## Installation
-
-### 1. Install Hermes Agent in WSL
-
-```bash
-wsl -d Ubuntu -- bash -lc "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash"
-```
-
-### 2. Install GitHub CLI in WSL (optional, for GitHub skills)
-
-```bash
-wsl -d Ubuntu -- bash -lc "sudo apt install gh -y && echo 'YOUR_GITHUB_PAT' | gh auth login --with-token"
-```
-
-### 3. Configure Hermes
-
-Run the setup wizard:
-```bash
-wsl -d Ubuntu -- bash -lc "hermes setup"
-```
-
-Or configure manually:
-```bash
-# Point to your local llama-server
-wsl -d Ubuntu -- bash -lc "hermes config set model.provider custom"
-wsl -d Ubuntu -- bash -lc "hermes config set model.base_url http://host.docker.internal:30000/v1"
-wsl -d Ubuntu -- bash -lc "hermes config set model.default qwen3.6-27b"
-wsl -d Ubuntu -- bash -lc "hermes config set model.context_length 204800"
-wsl -d Ubuntu -- bash -lc "hermes config set timezone Europe/Madrid"
-```
-
-### 4. Set up API keys
-
-Copy the example and fill in your values:
-```bash
-cp .env.example .env
-```
-
-Then add the keys to Hermes' WSL config:
-```bash
-wsl -d Ubuntu -- bash -lc "nano ~/.hermes/.env"
-```
-
-### 5. Place the model and llama-server
-
-The repo includes all supporting scripts in `scripts/`. You only need to provide the llama.cpp binary and model files:
+- Windows 10/11 with [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and a distribution named `Ubuntu`
+- Windows Terminal
+- Hermes Agent installed in WSL
+- An NVIDIA GPU
+- Python 3.12 on Windows, for the media broker and Whisper
+- Engines and model weights, which are **not** in this repo:
 
 ```
 Workspace/
-├── Hermes/                    ← this repo
-│   ├── start-hermes.bat       ← double-click to start
-│   ├── start-hermes.ps1       ← main orchestrator
-│   ├── start-hermes-wsl.sh    ← WSL gateway script
-│   ├── start-hermes-chat.sh   ← WSL chat TUI script
-│   └── scripts/               ← included supporting scripts
-│       ├── whisper-server.py          ← local STT server
-│       ├── comfyui-broker.py          ← ComfyUI media broker
-│       ├── start-comfyui-broker-window.ps1
-│       ├── wyoming-whisper-bridge.py  ← Wyoming STT bridge
-│       ├── wyoming-edge-tts-bridge.py ← Wyoming TTS bridge
-│       └── comfyui-extra-model-paths.yaml
-└── Openclaw/                  ← binaries & models (not included)
-    ├── llama-cpp/
-    │   └── llama-server.exe   ← llama.cpp binary (build with CUDA)
-    └── models/
-        └── qwen36-27b/
-            ├── Qwen3.6-27B-UD-Q4_K_XL.gguf
-            └── mmproj-BF16.gguf
+├── Hermes/                          this repo
+└── Openclaw/                        engines and models
+    ├── basalt/                      Basalt engine + Qwen4 MXFP8 pack
+    ├── basalt-nemo/                 Mistral 5 Nano pack and config
+    ├── strata-nvfp4/strata-nvfp4/   Strata engine + start-cocobot.cmd (profile router)
+    ├── llama.cpp-src/               llama.cpp build used by Muse
+    └── models/muse-glimmer-1.5-nvfp4/
 ```
 
-> **Note:** Scripts are resolved locally first (`scripts/`), then fall back to `../Openclaw/` for backwards compatibility.
+## Installation
 
-### 6. Launch
+1. Install Hermes in WSL:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
+   ```
+2. Run `hermes setup` and add a custom provider **named `strata`** pointing to `http://<windows-host-ip>:8097/v1` (get the IP with `ip route show default | awk '{print $3}'`).
+3. Install the engines you need under `Openclaw/`: [Basalt](https://github.com/jesdga95/basalt), [strata-nvfp4](https://github.com/sergqwer/strata-nvfp4), [llama.cpp](https://github.com/ggml-org/llama.cpp).
+4. Optional: put `TELEGRAM_BOT_TOKEN` and other keys in `~/.hermes/.env` (`.env.example` is a reference).
 
-Double-click `start-hermes.bat` or create a desktop shortcut to it.
+## Usage
 
-## Configuration
-
-### Model Selection
-
-Edit the top of `start-hermes.ps1`:
+Double-click `start-hermes.bat`, or from PowerShell:
 
 ```powershell
-$useModel = "qwen36_27b"     # Options: "qwen36_27b", "qwen36", "qwen36q4", "qwen35", "gemma4"
-$useLlamaInstall = "stable"  # "stable" or "latest"
-$useBrowserTool = $true      # Enable/disable Playwright browser tool
+.\start-hermes.ps1                                # engine + gateway
+.\start-hermes.ps1 -LlamaOnly                     # engine only
+.\start-hermes.ps1 -StrataProfile basalt-mxfp8    # set the profile, then start
 ```
 
-> **Note:** The default model profiles and context sizes in the script are configured for an RTX 5090 (32 GB). See the [GPU Scaling Guide](#gpu-scaling-guide) to adapt them to your hardware.
+> [!WARNING]
+> To free VRAM and RAM, the startup script **closes Wallpaper Engine, Steam, the NVIDIA App, Nextcloud, the FireStorm tray and the ASUS suite**. Comment out the `Stop-*` calls in `start-hermes.ps1` if you don't want that.
 
-### Hermes Auto-Evolution
+On each start, `start-hermes-wsl.sh` syncs the provider, model name, context length and engine API key into the Hermes configuration to match the active profile.
 
-Hermes has a self-improving learning loop. Recommended settings:
+## Model profiles
+
+The active profile is the first line of `Openclaw/strata-nvfp4/strata-nvfp4/config/strata-profile.txt`.
+
+| Profile | Model | Engine | Hermes context | If it cannot start |
+|---|---|---|---|---|
+| `basalt-nemo` | Mistral 5 Nano 95B-A7B | Basalt | 512K | `basalt-mxfp8` |
+| `basalt-mxfp8` | Qwen4-35B-A3B MXFP8 | Basalt | 1M | `normal` |
+| `basalt-mxfp8-uncensored` | Qwen4-35B-A3B MXFP8 + refusal vector | Basalt | 512K | censored variant if the vector is missing, `normal` if engine or pack is missing |
+| `normal` | Qwen3.8 Flash-Next NVFP4 | Strata | 256K | none (base profile) |
+| `uncensored` | Qwen3.8 Flash-Next NVFP4 + control vector | Strata | 256K | none |
+| `muse` | Muse Glimmer 1.5 30B NVFP4 | llama.cpp | not synced | `basalt-mxfp8` |
+
+An unknown profile name falls back to `normal`.
+
+Known limits:
+
+- `-StrataProfile` is only applied when the script already runs inside Windows Terminal; otherwise it relaunches itself without it.
+- `muse` is handled by the router, the broker and the switch script only. `-StrataProfile` does not accept it and the launchers do not set its model name or context in Hermes.
+- `start-hermes.ps1` checks that the Flash-Next files exist before starting the engine, **even for Basalt profiles**.
+- After a failed `basalt-nemo` load, delete `Openclaw/basalt-nemo/basalt-nemo-fail.flag` to retry.
+
+To switch profiles while everything is running, from WSL:
 
 ```bash
-# Memory (learns about you and your environment)
-hermes config set memory.memory_enabled true
-hermes config set memory.user_profile_enabled true
-hermes config set memory.nudge_interval 10
-
-# Skill auto-creation (creates reusable skills from complex tasks)
-hermes config set skills.creation_nudge_interval 15
-hermes config set skills.inline_shell true
-
-# Context compression (for long conversations)
-hermes config set compression.enabled true
-hermes config set compression.threshold 0.80
-
-# External memory provider (optional — local semantic memory)
-hermes config set memory.provider holographic
+bash skills/strata-profile-switch/scripts/switch-and-watch.sh <profile>
 ```
 
-### Telegram Integration
+## What gets started
 
-1. Create a bot via [@BotFather](https://t.me/BotFather)
-2. Add `TELEGRAM_BOT_TOKEN=your_token` to `~/.hermes/.env`
-3. Add `TELEGRAM_ALLOWED_USERS=your_telegram_user_id` to `~/.hermes/.env`
-4. The gateway will automatically connect when started
+| Service | Port | Default |
+|---|---|---|
+| LLM engine (Windows Terminal tab) | 8097 | on |
+| Hermes gateway in WSL: Telegram, cron, Desktop webapp | 9120 | on |
+| ComfyUI broker | 8791 | on demand |
+| Whisper STT and Wyoming STT/TTS bridges | 8787, 10300, 10200 | off (`$useWhisper`) |
+| Hermes WebUI | 8787 | off (`$useHermesWebUI`) |
+| Open WebUI | 8080 | off (`$useOpenWebUI`) |
 
-## Files
+If Tailscale is installed, the gateway webapp is also published inside your tailnet.
 
-| File | Description |
-|------|-------------|
-| `start-hermes.bat` | One-click launcher (double-click this) |
-| `start-hermes.ps1` | Main PowerShell orchestrator — launches all services as WT tabs |
-| `start-hermes-wsl.sh` | WSL script for Hermes gateway (Telegram, cron, messaging) |
-| `start-hermes-chat.sh` | WSL script for interactive chat TUI |
-| `.env.example` | Template for API keys |
-| `config/hermes.yaml` | Agent personality config |
-| `scripts/whisper-server.py` | Local Whisper STT server (faster-whisper, port 8787) |
-| `scripts/comfyui-broker.py` | ComfyUI broker for image/video/music generation |
-| `scripts/start-comfyui-broker-window.ps1` | ComfyUI broker window launcher |
-| `scripts/wyoming-whisper-bridge.py` | Wyoming protocol STT bridge (port 10300) |
-| `scripts/wyoming-edge-tts-bridge.py` | Wyoming protocol TTS bridge (port 10200) |
-| `scripts/comfyui-extra-model-paths.yaml` | ComfyUI model paths configuration |
+## Image, video and music
 
-## How It Works
+The broker is not started at boot. It is launched through a Windows scheduled task, run with highest privileges, that executes `scripts/restart-comfyui-broker.ps1`:
 
-1. **`start-hermes.bat`** launches PowerShell with `start-hermes.ps1`
-2. The PS1 script detects Windows Terminal and re-launches inside it for tabs
-3. Checks if llama-server is already running; if not, starts it in a new tab
-4. Launches Hermes gateway in a WSL tab (`start-hermes-wsl.sh`)
-5. Launches Hermes chat TUI in another WSL tab (`start-hermes-chat.sh`)
-6. Starts Whisper STT server (hidden), ComfyUI broker (tab), Wyoming bridges (hidden)
-7. Waits for llama-server health check, then sends a warm-up request to load the model into VRAM
-8. Keeps running for cleanup — Ctrl+C stops Wyoming bridges and Whisper
+```powershell
+schtasks /Run /TN "Cocobot ComfyUI Broker"
+```
+
+For each GPU job the broker stops the LLM, runs ComfyUI and restores the engine with the active profile. The client scripts are in `skills/comfyui-local/`.
+
+## Updating the engines
+
+- [`scripts/actualizar-basalt.bat`](scripts/actualizar-basalt.bat)
+- [`scripts/actualizar-strata-nvfp4.bat`](scripts/actualizar-strata-nvfp4.bat)
+- [`scripts/actualizar-llama-cpp.bat`](scripts/actualizar-llama-cpp.bat)
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| `start-hermes.bat`, `start-hermes.ps1` | Launcher and Windows orchestrator |
+| `start-hermes-wsl.sh` | Gateway startup and configuration sync |
+| `start-hermes-desktop-backend.sh`, `start-hermes-chat.sh` | Optional dashboard and chat tab, not launched by default |
+| `create-llama-only-shortcut.ps1` | Desktop shortcut for engine-only mode |
+| `scripts/` | Broker, Whisper and Wyoming services, updaters, Windows helpers, git account switching |
+| `scripts/basalt/` | Copies of the Basalt configs and watchdogs; the live ones are in `Openclaw/` |
+| `skills/` | Backup of Hermes Agent skills |
+| `catalog-parts/`, `dlss-pipeline/`, `hyperframes-promo/`, `estudios/`, `Performance/` | Side projects |
+| `config/hermes.yaml`, `ver-metricas-llama.ps1` | Legacy files from the previous setup |
 
 ## Credits
 
-- [Hermes Agent](https://github.com/NousResearch/hermes-agent) by [Nous Research](https://nousresearch.com/)
-- [llama.cpp](https://github.com/ggerganov/llama.cpp) by Georgi Gerganov
-- [OpenClaw](https://github.com/steipete/openclaw) by Peter Steinberger — original migration source
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) by [Nous Research](https://nousresearch.com/), [Basalt](https://github.com/jesdga95/basalt), [strata-nvfp4](https://github.com/sergqwer/strata-nvfp4), [llama.cpp](https://github.com/ggml-org/llama.cpp) and ComfyUI. [OpenClaw](https://github.com/steipete/openclaw) was the original setup and is now retired here.
 
 ## License
 
 MIT
-
-| Endpoint | Método | Descripción |
-|----------|--------|-------------|
-| `/health` | GET | Verificar estado del servidor |
-| `/v1/chat/completions` | POST | Completación de chat |
-| `/v1/models` | GET | Listar modelos |
-
-## Uso
-
-### Ejemplo con curl
-
-```bash
-# Completación simple
-curl -X POST http://localhost:3000/chat \
-  -H "Content-Type: application/json" \
-  -d '{
-    "messages": [
-      {"role": "system", "content": "Eres un asistente útil."},
-      {"role": "user", "content": "¿Hola?"}
-    ],
-    "temperature": 0.7,
-    "max_tokens": 512
-  }'
-
-# Completación con streaming
-curl -X POST http://localhost:3000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "qwen3.5-27b",
-    "messages": [
-      {"role": "user", "content": "Explícame la teoría de la relatividad"}
-    ],
-    "stream": true,
-    "temperature": 0.7
-  }'
-```
-
-### Ejemplo con Python
-
-```python
-import httpx
-
-async def chat_with_hermes(message: str) -> str:
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            "http://localhost:3000/v1/chat/completions",
-            json={
-                "model": "qwen3.5-27b",
-                "messages": [
-                    {"role": "system", "content": "Eres un asistente útil."},
-                    {"role": "user", "content": message}
-                ],
-                "temperature": 0.7,
-                "max_tokens": 1024
-            }
-        )
-        result = response.json()
-        return result["choices"][0]["message"]["content"]
-
-# Uso
-import asyncio
-response = asyncio.run(chat_with_hermes("¿Cuál es la capital de España?"))
-print(response)
-```
-
-## Variables de Entorno
-
-| Variable | Valor por Defecto | Descripción |
-|----------|-------------------|-------------|
-| `HERMES_MODEL_NAME` | `qwen3.5-27b` | Nombre del modelo |
-| `HERMES_CONTEXT_SIZE` | `32768` | Tamaño del contexto |
-| `HERMES_MAX_TOKENS` | `8192` | Tokens máximos por respuesta |
-| `HERMES_TEMPERATURE` | `0.7` | Temperatura de generación |
-| `HERMES_TOP_P` | `0.9` | Top-p sampling |
-| `LLAMA_SERVER_URL` | `http://localhost:8082` | URL del servidor llama.cpp |
-| `HERMES_AGENT_PORT` | `3000` | Puerto del agente Hermes |
-
-## Configuración
-
-La configuración principal se encuentra en `config/hermes.yaml`. Puedes modificar:
-
-- Parámetros de inferencia (temperatura, top_p, etc.)
-- Configuración del servidor (puerto, host)
-- Configuración de llama-server
-- Opciones de logging
-- Herramientas habilitadas
-
-## Estructura del Proyecto
-
-```
-Hermes/
-├── app/                    # Aplicación principal
-│   ├── __init__.py
-│   └── main.py            # FastAPI application
-├── config/                # Configuración
-│   └── hermes.yaml        # Configuración YAML
-├── data/                  # Datos persistentes
-├── models/                # Modelos de IA
-│   └── qwen3.5-27b/       # Directorio del modelo
-├── Dockerfile            # Imagen de Docker
-├── docker-compose.yml    # Orquestación de contenedores
-├── requirements.txt      # Dependencias de Python
-├── start.bat            # Script de inicio (Windows)
-└── README.md            # Esta documentación
-```
-
-## Troubleshooting
-
-### Problema: El modelo no se encuentra
-
-**Solución**: Verifica que el archivo del modelo exista en la ruta correcta:
-```bash
-ls models/qwen3.5-27b/Qwen3.5-27B-Q4_K_M.gguf
-```
-
-### Problema: Error de conexión con llama-server
-
-**Solución**: Espera a que llama-server termine de cargar el modelo (puede tomar varios minutos):
-```bash
-docker-compose logs llama-server
-```
-
-### Problema: Out of memory
-
-**Solución**: Reduce el tamaño del contexto o usa una cuantización más agresiva (Q4_K_S en lugar de Q4_K_M).
-
-## Licencia
-
-MIT License
-
-## Créditos
-
-- **Qwen3.5 27B**: Desarrollado por Alibaba Cloud
-- **llama.cpp**: Desarrollado por Georgi Gerganov
-- **FastAPI**: Framework de API de alto rendimiento
