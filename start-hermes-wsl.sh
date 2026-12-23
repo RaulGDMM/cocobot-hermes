@@ -267,7 +267,7 @@ esac
 # Corre tras el case de USE_MODEL para que una invocación manual sin env no lo pise.
 case "$ACTIVE_STRATA_PROFILE" in
   basalt-mxfp8) CTX_LEN=1048576 ;;
-  basalt-nemo)  CTX_LEN=524288 ;;   # 2026-12-18: Mistral 5 Nano (Basalt 0.9.0, max-context 512K)
+  basalt-nemo)  CTX_LEN=786432 ;;   # 2026-12-23: Mistral 5 Nano (Basalt 0.11.0, max-context 768K)
   basalt*)      CTX_LEN=524288 ;;
   muse)         CTX_LEN=1048576 ;;  # Muse Glimmer (llama.cpp -c 1048576, pool KV unificado)
 esac

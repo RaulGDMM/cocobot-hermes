@@ -326,8 +326,8 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
     if ($activeStrataProfile -eq "basalt-nemo") {
         # 2026-12-18 (Cocobot): Mistral 5 Nano via Basalt 0.9.0 (config basalt-nemo\basalt_config-nemo.json)
         $modelLabel    = "Mistral 5 Nano 95B-A7B MXFP4 + MTP (Basalt :8097)"
-        $modelSize     = "~18 GiB VRAM (150 expertos/capa) + ~33 GiB RAM fijada, KV fp8, vision GPU, ctx 512K"
-        $ctxSize       = "524288"
+        $modelSize     = "~19 GiB VRAM (~150 expertos/capa) + ~35 GiB RAM fijada, KV fp8, vision GPU, ctx 768K"
+        $ctxSize       = "786432"
     } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) {
         # 2026-12-08 (Cocobot): el banner lee el drafter real de basalt_config.json (engine.drafter); sin key = default del motor (dflash2)
         $basaltCfgName = if ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "basalt_config-mxfp8-uncensored.json" } else { "basalt_config-mxfp8.json" }

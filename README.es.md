@@ -57,7 +57,7 @@ El perfil activo es la primera línea de `Openclaw/strata-nvfp4/strata-nvfp4/con
 
 | Perfil | Modelo | Motor | Contexto en Hermes | Si no puede arrancar |
 |---|---|---|---|---|
-| `basalt-nemo` | Mistral 5 Nano 95B-A7B | Basalt | 512K | `basalt-mxfp8` |
+| `basalt-nemo` | Mistral 5 Nano 95B-A7B | Basalt | 768K | `basalt-mxfp8` |
 | `basalt-mxfp8` | Qwen4-35B-A3B MXFP8 | Basalt | 1M | `normal` |
 | `basalt-mxfp8-uncensored` | Qwen4-35B-A3B MXFP8 + vector de rechazo | Basalt | 512K | variante censurada si falta el vector; `normal` si falta el motor o el pack |
 | `normal` | Qwen3.8 Flash-Next NVFP4 | Strata | 256K | ninguno (perfil base) |
