@@ -62,14 +62,13 @@ The active profile is the first line of `Openclaw/strata-nvfp4/strata-nvfp4/conf
 | `basalt-mxfp8-uncensored` | Qwen4-35B-A3B MXFP8 + refusal vector | Basalt | 512K | censored variant if the vector is missing, `normal` if engine or pack is missing |
 | `normal` | Qwen3.8 Flash-Next NVFP4 | Strata | 256K | none (base profile) |
 | `uncensored` | Qwen3.8 Flash-Next NVFP4 + control vector | Strata | 256K | none |
-| `muse` | Muse Glimmer 1.5 30B NVFP4 | llama.cpp | not synced | `basalt-mxfp8` |
+| `muse` | Muse Glimmer 1.5 30B NVFP4 | llama.cpp | 1M | `basalt-mxfp8` |
 
 An unknown profile name falls back to `normal`.
 
 Known limits:
 
-- `-StrataProfile` is only applied when the script already runs inside Windows Terminal; otherwise it relaunches itself without it.
-- `muse` is handled by the router, the broker and the switch script only. `-StrataProfile` does not accept it and the launchers do not set its model name or context in Hermes.
+- A hot switch only swaps the engine: Hermes gets the new model name and context on the next launcher start.
 - `start-hermes.ps1` checks that the Flash-Next files exist before starting the engine, **even for Basalt profiles**.
 - After a failed `basalt-nemo` load, delete `Openclaw/basalt-nemo/basalt-nemo-fail.flag` to retry.
 

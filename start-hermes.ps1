@@ -3,7 +3,7 @@
 #   .\start-hermes.ps1            -> arranca todo (llama-server + gateway + broker + ...)
 #   .\start-hermes.ps1 -LlamaOnly -> SOLO llama-server con el perfil seleccionado
 #   .\start-hermes.ps1 -Model qwen38_flashnext_nvfp4 -> usa ese modelo en este arranque (no modifica el default)
-param([switch]$LlamaOnly, [ValidateSet('qwen38_flashnext_nvfp4')][string]$Model, [ValidateSet('normal','uncensored','basalt-mxfp8','basalt-mxfp8-uncensored','basalt-nemo')][string]$StrataProfile)
+param([switch]$LlamaOnly, [ValidateSet('qwen38_flashnext_nvfp4')][string]$Model, [ValidateSet('normal','uncensored','basalt-mxfp8','basalt-mxfp8-uncensored','basalt-nemo','muse')][string]$StrataProfile)
 #   .\start-hermes.ps1 -StrataProfile uncensored -> fija y persiste el perfil de Strata (normal = sin control vector, por defecto)
 
 # ---- CONFIGURACION ----
@@ -52,6 +52,7 @@ if (-not $env:WT_SESSION) {
         $extraArgs = @()
         if ($LlamaOnly) { $extraArgs = @("-LlamaOnly") }
         if ($Model) { $extraArgs += @("-Model", $Model) }
+        if ($StrataProfile) { $extraArgs += @("-StrataProfile", $StrataProfile) }
         wt.exe new-tab --title $relaunchTitle -- powershell.exe -ExecutionPolicy Bypass -NoExit -File $scriptPath @extraArgs
         exit
     }
@@ -79,6 +80,8 @@ if ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -eq "basalt
     Write-Host "  Modelo: nemochonk-nano (Mistral 5 Nano, perfil :8097 = basalt-nano)" -ForegroundColor Gray
 } elseif ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) {
     Write-Host "  Modelo: qwen4-35b (perfil :8097 = $activeStrataProfile)" -ForegroundColor Gray
+} elseif ($useModel -eq "qwen38_flashnext_nvfp4" -and $activeStrataProfile -eq "muse") {
+    Write-Host "  Modelo: muse-glimmer-1.5 (perfil :8097 = muse)" -ForegroundColor Gray
 } else {
     Write-Host "  Modelo: $useModel" -ForegroundColor Gray
 }
@@ -123,7 +126,7 @@ function Invoke-LlamaWarmup {
         if (-not $modelId) { $modelId = ($models.data | Where-Object { $_.id -ne "default" } | Select-Object -First 1).id }
         if (-not $modelId) { $modelId = $models.data[0].id }
     } catch {
-        $modelId = if ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
+        $modelId = if ($activeStrataProfile -eq "muse") { "muse-glimmer-1.5" } elseif ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
     }
     Write-Host "  Modelo: $modelId" -ForegroundColor Gray
     $warmupBody = @{
@@ -338,6 +341,11 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
         $modelLabel    = if ($activeStrataProfile -eq "basalt-mxfp8") { "Qwen4-35B-A3B MXFP8 + $basaltDrafterNice (Basalt :8097)" } else { "Qwen4-35B-A3B MXFP8 uncensored (vector) + $basaltDrafterNice (Basalt :8097)" }
         $modelSize     = if ($activeStrataProfile -eq "basalt-mxfp8") { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV nvfp4, vision GPU, ctx 1M (trial 09/12)" } else { "~29 GiB VRAM MXFP8 (86% expertos residentes) + $basaltDrafterNice + PLE NVMe, KV int8, vision GPU, ctx 512K" }
         $ctxSize       = if ($activeStrataProfile -eq "basalt-mxfp8") { "1048576" } else { "524288" }
+    } elseif ($activeStrataProfile -eq "muse") {
+        # Muse Glimmer en llama.cpp (rama :muse de start-cocobot.cmd: alias muse-glimmer-1.5, -c 1048576 --kv-unified)
+        $modelLabel    = "Muse Glimmer 1.5 30B NVFP4 + DFlash2 (llama.cpp :8097)"
+        $modelSize     = "~29 GiB VRAM, KV q8_0, 4 slots con pool KV unificado, vision en CPU, ctx 1M"
+        $ctxSize       = "1048576"
     } else {
         $modelLabel    = "Qwen3.8-Flash-Next NVFP4-GPTQ (Strata)"
         $modelSize     = "5.6 GB native + 65 GB experts (NVFP4-GPTQ) + 48 GB PLE + 1.2 GB embd + 0.8 GB MTP + 0.9 GB vision, uncensor por control vector, low-RAM mode, ctx 262K"
@@ -467,8 +475,8 @@ if ($useModel -eq "qwen38_flashnext_nvfp4") {
         Write-Host "[!] No se encuentra STRATA_API_KEY en $strataStartScript" -ForegroundColor Red
     }
     else {
-        $strataLogFile = if ($activeStrataProfile -eq "basalt-nemo") { Join-Path $openclawRoot "basalt-nemo\serve.log" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
-        $engineTitle8097 = if ($activeStrataProfile -eq "basalt-nemo") { "Basalt (Mistral 5 Nano)" } elseif ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored)" } else { "Strata" }
+        $strataLogFile = if ($activeStrataProfile -eq "muse") { Join-Path $openclawRoot "models\muse-glimmer-1.5-nvfp4\llama-server.log" } elseif ($activeStrataProfile -eq "basalt-nemo") { Join-Path $openclawRoot "basalt-nemo\serve.log" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { Join-Path $openclawRoot "basalt\serve.log" } else { Join-Path (Split-Path $strataStartScript) "strata.log" }
+        $engineTitle8097 = if ($activeStrataProfile -eq "muse") { "llama.cpp (Muse Glimmer)" } elseif ($activeStrataProfile -eq "basalt-nemo") { "Basalt (Mistral 5 Nano)" } elseif ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8)" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored)" } else { "Strata" }
         # El gateway WSL llega a Strata por la IP del host: necesita regla de entrada como la de :30000
         if (-not (Get-NetFirewallRule -DisplayName "Strata Server" -ErrorAction SilentlyContinue)) {
             Write-Host "  Creando regla de firewall para :$strataPort (acceso desde WSL)..." -ForegroundColor DarkCyan
@@ -624,7 +632,7 @@ if ($LlamaOnly) {
                 $models = Invoke-RestMethod -Uri "http://localhost:${llamaPort}/v1/models" -Method Get -TimeoutSec 10
             }
             $runningIds = @($models.data | ForEach-Object { @($_.id); @($_.aliases) } | Where-Object { $_ })
-            $expectedAlias8097 = if ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
+            $expectedAlias8097 = if ($activeStrataProfile -eq "muse") { "muse-glimmer-1.5" } elseif ($activeStrataProfile -eq "basalt-nemo") { "nemochonk-nano" } elseif ($activeStrataProfile -in @("basalt-mxfp8","basalt-mxfp8-uncensored")) { "qwen4-35b" } else { "qwen3.8-flash-next-nvfp4" }
             $mismatch = -not ($useModel -in $runningIds -or ($isStrata -and ($expectedAlias8097 -in $runningIds -or "qwen3.8-flash-next-nvfp4" -in $runningIds)))
         } catch {
             Write-Host "  [!] No se pudo consultar /v1/models para verificar el perfil" -ForegroundColor Yellow
@@ -1117,7 +1125,7 @@ Write-Host "  Todos los servicios lanzados" -ForegroundColor Green
 Write-Host "  Hermes gateway corriendo en pestana WSL" -ForegroundColor Gray
 Write-Host "  Hermes Desktop Webapp: http://localhost:9120" -ForegroundColor Gray
 if ($useModel -eq "qwen38_flashnext_nvfp4") {
-    $summaryLabel8097 = if ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8) API" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored) API" } else { "Strata API" }
+    $summaryLabel8097 = if ($activeStrataProfile -eq "muse") { "llama.cpp (Muse Glimmer) API" } elseif ($activeStrataProfile -eq "basalt-mxfp8") { "Basalt (Qwen4 MXFP8) API" } elseif ($activeStrataProfile -eq "basalt-mxfp8-uncensored") { "Basalt (Qwen4 MXFP8 uncensored) API" } else { "Strata API" }
     Write-Host "  ${summaryLabel8097}: http://localhost:8097/v1  ($modelLabel)" -ForegroundColor Gray
     Write-Host "  API Key: ~/.hermes/secrets/strata-api-key" -ForegroundColor Gray
 }

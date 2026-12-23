@@ -269,6 +269,7 @@ case "$ACTIVE_STRATA_PROFILE" in
   basalt-mxfp8) CTX_LEN=1048576 ;;
   basalt-nemo)  CTX_LEN=524288 ;;   # 2026-12-18: Mistral 5 Nano (Basalt 0.9.0, max-context 512K)
   basalt*)      CTX_LEN=524288 ;;
+  muse)         CTX_LEN=1048576 ;;  # Muse Glimmer (llama.cpp -c 1048576, pool KV unificado)
 esac
 HERMES_CONFIG="$HOME/.hermes/config.yaml"
 if [[ -f "$HERMES_CONFIG" ]]; then
@@ -286,6 +287,8 @@ if [[ -f "$HERMES_CONFIG" ]]; then
         MODEL_ALIAS="nemochonk-nano"   # 2026-12-18: Mistral 5 Nano
       elif [[ "$ACTIVE_STRATA_PROFILE" == "basalt"* ]];then
         MODEL_ALIAS="qwen4-35b"
+      elif [[ "$ACTIVE_STRATA_PROFILE" == "muse" ]];then
+        MODEL_ALIAS="muse-glimmer-1.5"
       else
         MODEL_ALIAS="qwen3.8-flash-next-nvfp4"
       fi
@@ -303,7 +306,7 @@ p = sys.argv[1]
 target = os.environ["TARGET_MODEL"]
 # 2026-12-18 (Cocobot): todos los alias que pueden servir :8097 (antes solo el par qwen4/flash-next:
 # al volver de nemochonk-nano los auxiliares se quedaban con el nombre de Nano)
-KNOWN = {"qwen4-35b", "qwen3.8-flash-next-nvfp4", "nemochonk-nano"}
+KNOWN = {"qwen4-35b", "qwen3.8-flash-next-nvfp4", "nemochonk-nano", "muse-glimmer-1.5"}
 others = KNOWN - {target}
 try:
     target_ctx = int(os.environ.get("TARGET_CTX") or 0)
@@ -394,7 +397,7 @@ clear_stale_gateway_lock
 echo ""
 
 # ---- Tailscale: ruta de la app Hermes Mobile (443 -> webapp del gateway :9120) ----
-# Arreglado 2026-12-17: la app móvil conecta por https://desktop-gds672i.tail3b193a.ts.net
+# Arreglado 2026-12-17: la app móvil conecta por https://<equipo>.<tailnet>.ts.net
 # (443, solo tailnet) -> webapp del gateway :9120. La versión anterior solo montaba la
 # ruta legacy :8443 -> :8787 y dejaba 443 con el funnel público de Home Assistant :8123
 # (puerto muerto) -> la app respondía 502 tras cada reinicio del launcher.
@@ -459,7 +462,9 @@ start_tailscale() {
 
   # Verificar que la config quedó aplicada (check estático, no necesita el gateway)
   if tailscale serve status --json 2>/dev/null | grep -q '127.0.0.1:9120'; then
-    echo "[OK] Hermes Mobile: https://desktop-gds672i.tail3b193a.ts.net/ -> 127.0.0.1:9120 (solo tailnet)"
+    local ts_dns
+    ts_dns="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
+    echo "[OK] Hermes Mobile: https://${ts_dns:-<equipo>.<tailnet>.ts.net}/ -> 127.0.0.1:9120 (solo tailnet)"
   else
     echo "[!] Aviso: el handler 443 no apunta a :9120 — revisar con 'tailscale serve status --json'"
   fi

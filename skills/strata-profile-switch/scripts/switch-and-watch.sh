@@ -32,7 +32,7 @@ CMD=/mnt/c/Windows/System32/cmd.exe
 # --- helpers .cmd (CRLF puro, ASCII sin BOM, sin % suelto) ---
 printf '%s\r\n' '@echo off' \
   'schtasks /Query /TN "Cocobot ComfyUI Broker" /FO LIST > C:\Users\Public\cocobot-broker-q.txt 2>&1' \
-  'curl.exe -s -f -m 5 -o C:\Users\Public\cocobot-broker-h.txt http://127.0.0.1:8791/health' \
+  'curl.exe -s -f -m 20 -o C:\Users\Public\cocobot-broker-h.txt http://127.0.0.1:8791/health' \
   'echo RC=%ERRORLEVEL% > C:\Users\Public\cocobot-broker-hc.txt' \
   > "$PUBW/cocobot-broker-probe.cmd"
 printf '%s\r\n' '@echo off' \
@@ -156,11 +156,22 @@ while [ $SECONDS -lt $DEADLINE ]; do
 done
 
 # --- 6) veredicto ---
+# El broker escribe 'loaded and healthy' en cuanto /health responde, aunque Basalt siga con loading:true
+# (Nano tarda ~30-40 s mas): esperar hasta 180 s a loaded:true antes de dar el veredicto.
+# Basalt/Strata publican loaded:true; llama.cpp (muse) solo status ok en /health y el modelo en /v1/models.
+engine_ready() {
+  echo "$H" | grep -q '"loaded": *true' && return 0
+  [ "$PROFILE" = "muse" ] && echo "$H" | grep -q '"status": *"ok"' && curl -s -m 5 "${HF%/health}/v1/models" | grep -q '"id"'
+}
 H=$(curl -s -m 5 "$HF")
+for _ in $(seq 1 36); do
+  engine_ready && break
+  sleep 5; H=$(curl -s -m 5 "$HF")
+done
 echo "[$(date +%T)] health: ${H}"
 echo "[$(date +%T)] status final:"
 bash "$HERE/strata-profile.sh" status
-if echo "$H" | grep -q '"loaded": *true'; then
+if engine_ready; then
   echo "RESULT: OK"; exit 0
 else
   echo "RESULT: PENDING/TIMEOUT (no es veredicto; confirmar con status)"

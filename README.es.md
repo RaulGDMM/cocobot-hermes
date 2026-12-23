@@ -62,14 +62,13 @@ El perfil activo es la primera línea de `Openclaw/strata-nvfp4/strata-nvfp4/con
 | `basalt-mxfp8-uncensored` | Qwen4-35B-A3B MXFP8 + vector de rechazo | Basalt | 512K | variante censurada si falta el vector; `normal` si falta el motor o el pack |
 | `normal` | Qwen3.8 Flash-Next NVFP4 | Strata | 256K | ninguno (perfil base) |
 | `uncensored` | Qwen3.8 Flash-Next NVFP4 + vector de control | Strata | 256K | ninguno |
-| `muse` | Muse Glimmer 1.5 30B NVFP4 | llama.cpp | sin sincronizar | `basalt-mxfp8` |
+| `muse` | Muse Glimmer 1.5 30B NVFP4 | llama.cpp | 1M | `basalt-mxfp8` |
 
 Un nombre de perfil desconocido cae en `normal`.
 
 Limitaciones conocidas:
 
-- `-StrataProfile` solo se aplica si el script ya se ejecuta dentro de Windows Terminal; si no, se relanza sin él.
-- `muse` solo lo manejan el router, el broker y el script de cambio de perfil. `-StrataProfile` no lo admite y los lanzadores no ponen en Hermes su nombre ni su contexto.
+- El cambio en caliente solo cambia el motor: Hermes recibe el nombre y el contexto nuevos en el siguiente arranque.
 - `start-hermes.ps1` comprueba que existan los ficheros de Flash-Next antes de arrancar el motor, **incluso con perfiles de Basalt**.
 - Si `basalt-nemo` no llega a cargar, borra `Openclaw/basalt-nemo/basalt-nemo-fail.flag` para reintentarlo.
 
